@@ -1,0 +1,118 @@
+import json
+import os
+from datetime import datetime, timezone
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+
+from database.dependencies import get_db
+from models.sales_import import ImportBatch, ImportRow
+from schemas.sales_import import ImportPreview, ImportPreviewPage, ImportRowPage
+from services.import_validation import FIELDS, MAX_BYTES, MAX_HEADER
+from services.sales_import import active_previews, stage_preview
+from utils.security.bearer import require_admin
+
+
+router = APIRouter(prefix="/imports", tags=["Historical Sales Imports"])
+SOURCE_SYSTEMS = frozenset(
+    source.strip() for source in os.getenv("SALES_IMPORT_SOURCES", "business-sales").split(",")
+    if source.strip()
+)
+
+
+def _mapping_pairs(pairs):
+    mapping = dict(pairs)
+    if len(mapping) != len(pairs):
+        raise ValueError("Duplicate mapping fields")
+    return mapping
+
+
+def _visible_batch(db: Session, batch_id: UUID) -> ImportBatch:
+    batch = db.scalar(select(ImportBatch).where(
+        ImportBatch.id == str(batch_id), *active_previews(datetime.now(timezone.utc)),
+    ))
+    if batch is None:
+        raise HTTPException(404, "Import preview was not found or has expired.")
+    return batch
+
+
+@router.post(
+    "/preview", response_model=ImportPreview, status_code=201,
+    openapi_extra={"requestBody": {"required": True, "content": {
+        "text/csv": {"schema": {"type": "string", "format": "binary"}},
+    }}},
+)
+async def preview(
+    request: Request,
+    source_system: str = Header(alias="X-Import-Source", min_length=1, max_length=64),
+    file_name: str | None = Header(default=None, alias="X-Import-Filename", max_length=160),
+    mapping_json: str = Header(default="{}", alias="X-Import-Mapping", max_length=4096),
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if source_system not in SOURCE_SYSTEMS:
+        raise HTTPException(422, "Choose a configured import source.")
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/csv":
+        raise HTTPException(415, "Send raw UTF-8 CSV with Content-Type: text/csv.")
+    if file_name and (not file_name.isprintable() or "/" in file_name or "\\" in file_name):
+        raise HTTPException(422, "Supply a filename without a path or control characters.")
+    try:
+        mapping = json.loads(mapping_json, object_pairs_hook=_mapping_pairs)
+    except (ValueError, RecursionError):
+        raise HTTPException(422, "Supply a JSON column mapping with unique canonical fields.") from None
+    if not isinstance(mapping, dict) or any(
+        field not in FIELDS or not isinstance(header, str) or not 0 < len(header) <= MAX_HEADER
+        or "\x00" in header or any(0xD800 <= ord(char) <= 0xDFFF for char in header)
+        for field, header in mapping.items()
+    ):
+        raise HTTPException(422, "Map canonical fields to nonempty CSV headers within the header limit.")
+
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_BYTES:
+            raise HTTPException(413, "Use a CSV file of at most 10 MiB.")
+        data.extend(chunk)
+
+    return await run_in_threadpool(
+        stage_preview, db, bytes(data), source_system, file_name, mapping, int(current_user["sub"]),
+    )
+
+
+@router.get("", response_model=ImportPreviewPage)
+def history(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    items = db.scalars(select(ImportBatch).where(
+        *active_previews(datetime.now(timezone.utc)),
+    ).order_by(ImportBatch.created_at.desc(), ImportBatch.id.desc()).offset(offset).limit(limit + 1)).all()
+    return {"items": items[:limit], "next_offset": offset + limit if len(items) > limit else None}
+
+
+@router.get("/{batch_id}", response_model=ImportPreview)
+def detail(
+    batch_id: UUID,
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return _visible_batch(db, batch_id)
+
+
+@router.get("/{batch_id}/rows", response_model=ImportRowPage)
+def rows(
+    batch_id: UUID,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _visible_batch(db, batch_id)
+    items = db.scalars(select(ImportRow).where(
+        ImportRow.batch_id == str(batch_id),
+    ).order_by(ImportRow.row_number).offset(offset).limit(limit + 1)).all()
+    return {"items": items[:limit], "next_offset": offset + limit if len(items) > limit else None}

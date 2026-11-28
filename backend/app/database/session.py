@@ -13,7 +13,7 @@ DATABASE_URL = (
     f"@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
 )
 
-engine = create_engine(DATABASE_URL, echo=True)
+engine = create_engine(DATABASE_URL, echo=True, hide_parameters=True)
 
 SessionLocal = sessionmaker(
     autocommit=False,

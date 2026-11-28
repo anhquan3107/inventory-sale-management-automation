@@ -4,7 +4,7 @@ import io
 import json
 import re
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -15,6 +15,7 @@ FIELDS = (*REQUIRED_FIELDS, "source_line_id")
 MAX_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 50_000
 MAX_COLUMNS = 64
+MAX_HEADER = 256
 MAX_CELL = 4096
 MAX_IDENTIFIER = 160
 MAX_QUANTITY = 1_000_000
@@ -70,11 +71,20 @@ class Invoice:
 
 
 @dataclass(frozen=True)
+class ValidatedRow:
+    invoice_no: str
+    order_date: datetime
+    sales_channel: str
+    line: SalesLine
+
+
+@dataclass(frozen=True)
 class ValidationResult:
     headers: tuple[str, ...]
     row_count: int
     invoices: tuple[Invoice, ...]
     issues: tuple[Issue, ...]
+    rows: tuple[tuple[int, ValidatedRow | None], ...] = ()
 
     @property
     def ready(self) -> bool:
@@ -83,7 +93,7 @@ class ValidationResult:
 
 def validate_sales_csv(
     data: bytes,
-    active_products: Mapping[str, int],
+    active_products: Mapping[str, int] | Callable[[set[str]], Mapping[str, int]],
     mapping: Mapping[str, str] | None = None,
     *,
     now: datetime | None = None,
@@ -99,10 +109,12 @@ def validate_sales_csv(
     issues: list[Issue] = []
     groups: dict[str, list[tuple[datetime, str, SalesLine]]] = defaultdict(list)
     invoices: list[Invoice] = []
+    rows: dict[int, ValidatedRow | None] = {}
+    pending: list[tuple[int, dict[str, str]]] = []
 
     def fail(code: str, message: str, row: int | None = None) -> ValidationResult:
         issues.append(Issue(code, message, row))
-        return ValidationResult(headers, row_count, (), tuple(issues))
+        return ValidationResult(headers, row_count, (), tuple(issues), tuple(rows.items()))
 
     if len(data) > MAX_BYTES:
         return fail("file_too_large", "Use a CSV file of at most 10 MiB.")
@@ -121,7 +133,7 @@ def validate_sales_csv(
     try:
         headers = tuple(next(reader, ()))
         if (not headers or len(headers) > MAX_COLUMNS
-                or any(not header.strip() or len(header) > MAX_CELL for header in headers)
+                or any(not header.strip() or len(header) > MAX_HEADER for header in headers)
                 or len(set(headers)) != len(headers)):
             return fail("invalid_headers", "Use distinct, nonblank CSV headers within column and cell limits.", 1)
 
@@ -150,18 +162,26 @@ def validate_sales_csv(
             row_count += 1
             if row_count > MAX_ROWS:
                 return fail("too_many_rows", "Use a CSV with at most 50,000 data rows.", row)
+            rows[row] = None
             if len(cells) != len(headers) or any(len(cell) > MAX_CELL for cell in cells):
                 issues.append(Issue("invalid_row_size", "Check column count and the 4,096-character cell limit.", row))
                 continue
             values = {field: cells[index].strip() for field, index in columns.items()}
-            parsed = _validate_row(values, row, active_products, now, issues)
-            if parsed is not None:
-                groups[values["invoice_no"]].append(parsed)
+            pending.append((row, values))
     except csv.Error:
         return fail("invalid_csv", "Check CSV quoting and field sizes.", max(reader.line_num, 1))
 
     if not row_count:
         return fail("empty_csv", "Include at least one historical sales row.")
+
+    if callable(active_products):
+        active_products = active_products({values["sku"] for _, values in pending})
+    for row, values in pending:
+        parsed = _validate_row(values, row, active_products, now, issues)
+        if parsed is not None:
+            number = values["invoice_no"]
+            groups[number].append(parsed)
+            rows[row] = ValidatedRow(number, *parsed)
 
     for number, records in groups.items():
         order_date, channel, first_line = records[0]
@@ -187,7 +207,7 @@ def validate_sales_csv(
 
     if any(not issue.warning for issue in issues):
         invoices.clear()
-    return ValidationResult(headers, row_count, tuple(invoices), tuple(issues))
+    return ValidationResult(headers, row_count, tuple(invoices), tuple(issues), tuple(rows.items()))
 
 
 def _validate_row(
