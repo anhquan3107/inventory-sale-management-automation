@@ -1,20 +1,38 @@
 from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from hashlib import sha256
+import json
 from uuid import uuid4
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import and_, delete, insert, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from models.product import Product
-from models.sales_import import ImportBatch, ImportRow
-from services.import_validation import MAX_COLUMNS, MAX_HEADER, MAX_IDENTIFIER, validate_sales_csv
+from models.sales_import import ImportBatch, ImportInvoice, ImportRow
+from models.sales_item import SalesItem
+from models.sales_order import SalesOrder
+from services.import_validation import (
+    Invoice, MAX_COLUMNS, MAX_HEADER, MAX_IDENTIFIER, SalesLine, validate_sales_csv,
+)
 
 
 PREVIEW_LIFETIME = timedelta(days=7)
 PREVIEW_STATUSES = ("ready", "blocked")
-PARSER_VERSION = 1
+PARSER_VERSION = 2
+
+
+class ImportCommitError(Exception):
+    def __init__(self, status_code: int, code: str, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+
+
+def visible_imports(now: datetime):
+    return or_(ImportBatch.status == "committed", and_(*active_previews(now)))
 
 
 def active_previews(now: datetime):
@@ -22,6 +40,11 @@ def active_previews(now: datetime):
         ImportBatch.status.in_(PREVIEW_STATUSES),
         ImportBatch.expires_at > now,
     )
+
+
+def _validation_fingerprint(rows) -> str:
+    payload = json.dumps(list(rows), sort_keys=True, separators=(",", ":"))
+    return sha256(payload.encode()).hexdigest()
 
 
 def stage_preview(
@@ -76,8 +99,6 @@ def stage_preview(
         ImportBatch.status.in_(PREVIEW_STATUSES), ImportBatch.expires_at <= now,
     ).order_by(ImportBatch.expires_at, ImportBatch.id).limit(10).with_for_update(skip_locked=True)
     db.execute(delete(ImportBatch).where(ImportBatch.id.in_(expired)))
-    db.add(batch)
-    db.flush()
     rows = []
     for number, row in result.rows:
         normalized = None
@@ -91,7 +112,137 @@ def stage_preview(
             }
         rows.append({"batch_id": batch_id, "row_number": number,
                      "normalized": normalized, "issues": row_issues.get(number, [])})
+    if result.ready:
+        report["validation_fingerprint"] = _validation_fingerprint(
+            (row["row_number"], row["normalized"]) for row in rows
+        )
+    db.add(batch)
+    db.flush()
     for start in range(0, len(rows), 1000):
         db.execute(insert(ImportRow), rows[start:start + 1000])
     db.commit()
     return batch
+
+
+def commit_preview(db: Session, batch_id: str, request_key: str, user_id: int) -> ImportBatch:
+    try:
+        batch = db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update())
+        if batch is None:
+            raise ImportCommitError(404, "batch_not_found", "Import preview was not found or has expired.")
+        if batch.status == "committed":
+            if batch.commit_request_key == request_key and batch.committed_by_user_id == user_id:
+                db.commit()
+                return batch
+            raise ImportCommitError(409, "already_committed", "This batch was already committed.")
+
+        now = datetime.now(timezone.utc)
+        expires_at = batch.expires_at
+        if expires_at.tzinfo is None:  # SQLite returns naive timestamps for timezone-aware columns.
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= now:
+            raise ImportCommitError(404, "batch_not_found", "Import preview was not found or has expired.")
+        if batch.status != "ready":
+            raise ImportCommitError(409, "batch_not_ready", "Correct the CSV and create a new preview.")
+        if batch.parser_version != PARSER_VERSION:
+            raise ImportCommitError(409, "stale_preview", "The preview format changed. Upload the CSV again.")
+
+        rows = db.execute(select(ImportRow.row_number, ImportRow.normalized).where(
+            ImportRow.batch_id == batch_id,
+        ).order_by(ImportRow.row_number)).tuples().all()
+        if not rows or _validation_fingerprint([list(row) for row in rows]) != batch.report.get("validation_fingerprint"):
+            raise ImportCommitError(409, "stale_preview", "The reviewed data changed. Upload the CSV again.")
+
+        invoices, expected_products = _reviewed_invoices(rows)
+        _lock_products(db, expected_products)
+        existing = _existing_invoices(db, batch.source_system, sorted(invoices))
+        new_invoices = []
+        for number, invoice in sorted(invoices.items()):
+            previous = existing.get(number)
+            if previous is None:
+                new_invoices.append(invoice)
+            elif previous != invoice.fingerprint:
+                raise ImportCommitError(
+                    409, "invoice_conflict",
+                    f"Invoice {number!r} differs from the previously imported invoice. Review the source export.",
+                )
+
+        orders = [
+            SalesOrder(
+                order_date=invoice.order_date, sales_channel=invoice.sales_channel, total_amount=invoice.total,
+                external_reference=f"IMPORT:{batch.source_system}:{sha256(invoice.number.encode()).hexdigest()}",
+            )
+            for invoice in new_invoices
+        ]
+        db.add_all(orders)
+        db.flush()
+        item_count = 0
+        total = Decimal("0.00")
+        for invoice, order in zip(new_invoices, orders, strict=True):
+            db.add(ImportInvoice(
+                source_system=batch.source_system, invoice_no=invoice.number, fingerprint=invoice.fingerprint,
+                sales_order_id=order.id, batch_id=batch_id,
+            ))
+            for line in invoice.lines:
+                db.add(SalesItem(
+                    sales_order_id=order.id, product_id=line.product_id,
+                    quantity=line.quantity, unit_price=line.unit_price, line_total=line.total,
+                ))
+            item_count += len(invoice.lines)
+            total += invoice.total
+
+        batch.status = "committed"
+        batch.committed_at = datetime.now(timezone.utc)
+        batch.committed_by_user_id = user_id
+        batch.commit_request_key = request_key
+        batch.commit_summary = {
+            "imported_invoices": len(new_invoices), "duplicate_invoices": len(invoices) - len(new_invoices),
+            "imported_items": item_count, "imported_total": format(total, ".2f"),
+        }
+        db.commit()
+        return batch
+    except IntegrityError as error:
+        db.rollback()
+        raise ImportCommitError(
+            409, "commit_integrity_conflict", "A conflicting record prevented the import. Review and retry the preview.",
+        ) from error
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _reviewed_invoices(rows) -> tuple[dict[str, Invoice], dict[int, str]]:
+    lines = defaultdict(list)
+    headers = {}
+    expected_products = {}
+    for row_number, row in rows:
+        number = row["invoice_no"]
+        headers[number] = (datetime.fromisoformat(row["order_date"]), row["sales_channel"])
+        lines[number].append(SalesLine(
+            row_number, row["sku"], row["product_id"], row["quantity"],
+            Decimal(row["unit_price"]), row["source_line_id"] or "",
+        ))
+        expected_products[row["product_id"]] = row["sku"]
+    return {
+        number: Invoice(number, *headers[number], tuple(invoice_lines))
+        for number, invoice_lines in lines.items()
+    }, expected_products
+
+
+def _lock_products(db: Session, expected_products: dict[int, str]) -> None:
+    ids = sorted(expected_products)
+    for start in range(0, len(ids), 1000):
+        chunk = ids[start:start + 1000]
+        current = dict(db.execute(select(Product.id, Product.sku).where(
+            Product.id.in_(chunk), Product.is_active.is_(True),
+        ).order_by(Product.id).with_for_update()).tuples().all())
+        if current != {product_id: expected_products[product_id] for product_id in chunk}:
+            raise ImportCommitError(409, "stale_products", "A mapped product changed. Upload the CSV again.")
+
+
+def _existing_invoices(db: Session, source_system: str, numbers: list[str]) -> dict[str, str]:
+    existing = {}
+    for start in range(0, len(numbers), 1000):
+        existing.update(db.execute(select(ImportInvoice.invoice_no, ImportInvoice.fingerprint).where(
+            ImportInvoice.source_system == source_system, ImportInvoice.invoice_no.in_(numbers[start:start + 1000]),
+        )).tuples().all())
+    return existing

@@ -10,9 +10,9 @@ from starlette.concurrency import run_in_threadpool
 
 from database.dependencies import get_db
 from models.sales_import import ImportBatch, ImportRow
-from schemas.sales_import import ImportPreview, ImportPreviewPage, ImportRowPage
+from schemas.sales_import import ImportCommitRequest, ImportPreview, ImportPreviewPage, ImportRowPage
 from services.import_validation import FIELDS, MAX_BYTES, MAX_HEADER
-from services.sales_import import active_previews, stage_preview
+from services.sales_import import ImportCommitError, commit_preview, stage_preview, visible_imports
 from utils.security.bearer import require_admin
 
 
@@ -32,7 +32,7 @@ def _mapping_pairs(pairs):
 
 def _visible_batch(db: Session, batch_id: UUID) -> ImportBatch:
     batch = db.scalar(select(ImportBatch).where(
-        ImportBatch.id == str(batch_id), *active_previews(datetime.now(timezone.utc)),
+        ImportBatch.id == str(batch_id), visible_imports(datetime.now(timezone.utc)),
     ))
     if batch is None:
         raise HTTPException(404, "Import preview was not found or has expired.")
@@ -89,7 +89,7 @@ def history(
     db: Session = Depends(get_db),
 ):
     items = db.scalars(select(ImportBatch).where(
-        *active_previews(datetime.now(timezone.utc)),
+        visible_imports(datetime.now(timezone.utc)),
     ).order_by(ImportBatch.created_at.desc(), ImportBatch.id.desc()).offset(offset).limit(limit + 1)).all()
     return {"items": items[:limit], "next_offset": offset + limit if len(items) > limit else None}
 
@@ -101,6 +101,19 @@ def detail(
     db: Session = Depends(get_db),
 ):
     return _visible_batch(db, batch_id)
+
+
+@router.post("/{batch_id}/commit", response_model=ImportPreview)
+def commit(
+    batch_id: UUID,
+    payload: ImportCommitRequest,
+    current_user: dict = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    try:
+        return commit_preview(db, str(batch_id), payload.request_key, int(current_user["sub"]))
+    except ImportCommitError as error:
+        raise HTTPException(error.status_code, detail={"code": error.code, "message": str(error)}) from None
 
 
 @router.get("/{batch_id}/rows", response_model=ImportRowPage)

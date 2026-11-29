@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -8,6 +9,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -17,7 +19,7 @@ os.environ.setdefault("SECRET_KEY", "import-preview-test-key")
 import models
 from database.base import Base
 from database.dependencies import get_db
-from models.sales_import import ImportBatch, ImportRow
+from models.sales_import import ImportBatch, ImportInvoice, ImportRow
 from routers.sales_import import router
 from utils.security.bearer import require_auth
 
@@ -132,3 +134,95 @@ class ImportPreviewTests(unittest.TestCase):
         with Session(self.engine) as db:
             self.assertIsNone(db.get(ImportBatch, batch_id))
             self.assertIsNone(db.get(ImportRow, (batch_id, 2)))
+
+    def commit_batch(self, batch_id, key="confirm-001"):
+        return self.client.post(f"/imports/{batch_id}/commit", json={"request_key": key})
+
+    def test_commit_totals_retry_and_stock_preservation(self):
+        data = CSV + b"0002,COF,3,12.50,2020-11-18T11:00:00Z,OFFLINE\n"
+        batch_id = self.upload(data).json()["id"]
+        with Session(self.engine) as db:
+            product_id = db.scalar(select(models.Product.id).where(models.Product.sku == "COF"))
+            db.add(models.Inventory(product_id=product_id, quantity_on_hand=10))
+            db.add(models.InventoryLog(
+                product_id=product_id, change_quantity=10, quantity_before=0,
+                quantity_after=10, log_type="RESTOCK",
+            ))
+            db.commit()
+
+        response = self.commit_batch(batch_id)
+        self.assertEqual(response.status_code, 200, response.text)
+        batch = response.json()
+        self.assertEqual(batch["status"], "committed")
+        self.assertEqual(batch["committed_by_user_id"], 1)
+        self.assertEqual(batch["commit_summary"], {
+            "imported_invoices": 2, "duplicate_invoices": 0, "imported_items": 3, "imported_total": "70.90",
+        })
+        self.assertEqual(self.commit_batch(batch_id).json(), batch)
+        self.assertEqual(self.commit_batch(batch_id, "different").json()["detail"]["code"], "already_committed")
+        self.assertEqual(self.client.get(f"/imports/{batch_id}").json(), batch)
+        self.assertEqual(self.client.get("/imports").json()["items"], [batch])
+        with Session(self.engine) as db:
+            self.assertEqual(db.scalars(select(models.SalesOrder.total_amount).order_by(models.SalesOrder.id)).all(),
+                             [Decimal("33.40"), Decimal("37.50")])
+            self.assertEqual(db.scalar(select(func.count()).select_from(ImportInvoice)), 2)
+            self.assertEqual(db.scalar(select(func.count()).select_from(models.SalesItem)), 3)
+            self.assertEqual(db.scalar(select(models.Inventory.quantity_on_hand)), 10)
+            self.assertEqual(db.scalars(select(models.InventoryLog.log_type)).all(), ["RESTOCK"])
+            self.assertEqual(db.scalar(select(func.count()).select_from(models.ForecastCoverage)), 0)
+
+    def test_overlapping_exports_and_changed_invoice(self):
+        self.assertEqual(self.commit_batch(self.upload().json()["id"]).status_code, 200)
+        header, coffee, tea = CSV.splitlines(keepends=True)
+        second = b"0002,COF,1,1.00,2020-11-18T11:00:00Z,OFFLINE\n"
+        batch_id = self.upload(header + tea + second + coffee).json()["id"]
+        summary = self.commit_batch(batch_id).json()["commit_summary"]
+        self.assertEqual(summary, {
+            "imported_invoices": 1, "duplicate_invoices": 1, "imported_items": 1, "imported_total": "1.00",
+        })
+        new_invoice = b"0000,COF,1,1.00,2020-11-18T11:00:00Z,OFFLINE\n"
+        changed = header + new_invoice + coffee.replace(b"12.50", b"12.51") + tea
+        batch_id = self.upload(changed).json()["id"]
+        self.assertEqual(self.commit_batch(batch_id).json()["detail"]["code"], "invoice_conflict")
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(ImportBatch, batch_id).status, "ready")
+            self.assertIsNone(db.get(ImportInvoice, ("business-sales", "0000")))
+            self.assertEqual(db.scalar(select(func.count()).select_from(models.SalesOrder)), 2)
+
+    def test_stale_preview_and_admin_permissions(self):
+        blocked = self.upload(CSV.replace(b",TEA,", b",missing,")).json()["id"]
+        self.assertEqual(self.commit_batch(blocked).json()["detail"]["code"], "batch_not_ready")
+        batch_id = self.upload().json()["id"]
+        self.actor = {"sub": "2", "role": "admin"}
+        self.assertEqual(self.commit_batch(batch_id).status_code, 403)
+        self.actor = {"sub": "1", "role": "admin"}
+        with Session(self.engine) as db:
+            db.scalar(select(models.Product).where(models.Product.sku == "TEA")).is_active = False
+            db.commit()
+        self.assertEqual(self.commit_batch(batch_id).json()["detail"]["code"], "stale_products")
+        with Session(self.engine) as db:
+            row = db.get(ImportRow, (batch_id, 2))
+            row.normalized = {**row.normalized, "quantity": 9}
+            db.commit()
+        self.assertEqual(self.commit_batch(batch_id).json()["detail"]["code"], "stale_preview")
+        with Session(self.engine) as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(models.SalesOrder)), 0)
+
+    def test_database_failure_rolls_back_inserted_order_and_audit(self):
+        batch_id = self.upload().json()["id"]
+
+        def fail_items(session, *_):
+            if any(isinstance(row, models.SalesItem) for row in session.new):
+                self.assertEqual(session.scalar(select(func.count()).select_from(models.SalesOrder)), 1)
+                raise IntegrityError("test insert", None, RuntimeError("simulated failure"))
+
+        event.listen(Session, "before_flush", fail_items)
+        try:
+            self.assertEqual(self.commit_batch(batch_id).json()["detail"]["code"], "commit_integrity_conflict")
+        finally:
+            event.remove(Session, "before_flush", fail_items)
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(ImportBatch, batch_id).status, "ready")
+            for model in (ImportInvoice, models.SalesOrder, models.SalesItem):
+                self.assertEqual(db.scalar(select(func.count()).select_from(model)), 0)
+        self.assertEqual(self.commit_batch(batch_id).status_code, 200)
