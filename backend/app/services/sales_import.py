@@ -223,6 +223,9 @@ def commit_preview(
             _apply_coverage(db, batch, entry, user_id, now)
             for entry in declarations
         ]
+        coverage_changes.extend(_revise_backfilled_coverage(
+            db, batch, new_invoices, {entry.product_id for entry in declarations}, user_id, now,
+        ))
         batch.status = "committed"
         batch.committed_at = datetime.now(timezone.utc)
         batch.committed_by_user_id = user_id
@@ -252,6 +255,54 @@ def _coverage_snapshot(coverage: ForecastCoverage) -> dict:
         "dataset_version": coverage.dataset_version,
         "configuration": coverage.configuration,
     }
+
+
+def _revise_backfilled_coverage(
+    db: Session, batch: ImportBatch, invoices: list[Invoice],
+    declared_products: set[int], user_id: int, now: datetime,
+) -> list[dict]:
+    dates_by_product = defaultdict(set)
+    for invoice in invoices:
+        sale_date = invoice.order_date.astimezone(timezone.utc).date()
+        for line in invoice.lines:
+            if line.product_id not in declared_products:
+                dates_by_product[line.product_id].add(sale_date)
+
+    changes = []
+    product_ids = sorted(dates_by_product)
+    # commit_preview already holds the product locks used by coverage writers.
+    for start in range(0, len(product_ids), 1000):
+        coverages = db.scalars(select(ForecastCoverage).where(
+            ForecastCoverage.product_id.in_(product_ids[start:start + 1000]),
+        ).order_by(ForecastCoverage.product_id))
+        for coverage in coverages:
+            if not any(
+                coverage.observed_from <= day <= coverage.observed_through
+                for day in dates_by_product[coverage.product_id]
+            ):
+                continue
+            previous = _coverage_snapshot(coverage)
+            configuration = coverage.configuration
+            recorded_ids = configuration.get("sales_import_batch_ids")
+            batch_ids = {value for value in recorded_ids if isinstance(value, str)} if isinstance(recorded_ids, list) else set()
+            batch_ids.add(batch.id)
+            coverage.dataset_version = f"import:{batch.id}"
+            coverage.configuration = {
+                **configuration,
+                "previous_dataset_version": previous["dataset_version"],
+                "sales_import_batch_ids": sorted(batch_ids),
+                "last_data_revision": {
+                    "reason": "historical_sales_backfill",
+                    "batch_id": batch.id,
+                    "source_system": batch.source_system,
+                    "committed_by_user_id": user_id,
+                    "recorded_at": now.isoformat(),
+                },
+            }
+            changes.append({
+                "product_id": coverage.product_id, "previous": previous, "current": _coverage_snapshot(coverage),
+            })
+    return changes
 
 
 def _apply_coverage(

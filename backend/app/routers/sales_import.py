@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 
 from database.dependencies import get_db
 from models.sales_import import ImportBatch, ImportRow
-from schemas.sales_import import ImportCommitRequest, ImportPreview, ImportPreviewPage, ImportRowPage
+from schemas.sales_import import ImportCommitRequest, ImportPreview, ImportPreviewPage, ImportRowPage, ImportSources
 from services.import_validation import FIELDS, MAX_BYTES, MAX_HEADER
 from services.sales_import import ImportCommitError, commit_preview, stage_preview, visible_imports
 from utils.security.bearer import require_admin
@@ -92,6 +92,11 @@ def history(
         visible_imports(datetime.now(timezone.utc)),
     ).order_by(ImportBatch.created_at.desc(), ImportBatch.id.desc()).offset(offset).limit(limit + 1)).all()
     return {"items": items[:limit], "next_offset": offset + limit if len(items) > limit else None}
+
+
+@router.get("/sources", response_model=ImportSources)
+def sources(current_user: dict = Depends(require_admin)):
+    return ImportSources(sources=sorted(SOURCE_SYSTEMS))
 
 
 @router.get("/{batch_id}", response_model=ImportPreview)

@@ -104,6 +104,17 @@ class ImportPreviewTests(unittest.TestCase):
         self.assertEqual(rows[1]["issues"][0]["code"], "unknown_sku")
         self.assertIsNone(rows[1]["normalized"])
 
+    def test_sources_returns_the_configured_upload_allowlist(self):
+        with patch("routers.sales_import.SOURCE_SYSTEMS", frozenset({"retail", "online"})):
+            response = self.client.get("/imports/sources")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {"sources": ["online", "retail"]})
+            self.assertEqual(self.upload(**{"X-Import-Source": "online"}).status_code, 201)
+            self.assertEqual(self.upload().status_code, 422)
+            for actor_id in ("2", "3"):
+                self.actor = {"sub": actor_id, "role": "admin"}
+                self.assertEqual(self.client.get("/imports/sources").status_code, 403)
+
     def test_authorization_and_upload_contract(self):
         batch_id = self.upload().json()["id"]
         for actor_id in ("2", "3"):
@@ -167,6 +178,34 @@ class ImportPreviewTests(unittest.TestCase):
         self.assertEqual(self.commit_batch(extension, coverage=[confirmation]).json(), batch)
         self.assertEqual(self.commit_batch(extension).json()["detail"]["code"], "commit_payload_changed")
         self.assertEqual(self.client.get(f"/imports/{extension}").json(), batch)
+
+    def test_sales_backfill_revises_covered_data_without_reconfirming_dates(self):
+        inside = CSV.replace(b"2020-11-16", b"2020-11-12")
+        original = self.upload(inside).json()["id"]
+        first = self.commit_batch(original, coverage=[self.coverage()]).json()["coverage_changes"][0]["current"]
+        new_data = inside.replace(b"0001,", b"0002,")
+        backfill = self.upload(new_data).json()["id"]
+        response = self.commit_batch(backfill)
+        self.assertEqual(response.status_code, 200, response.text)
+        change, = response.json()["coverage_changes"]
+        self.assertEqual(change["previous"], first)
+        current = change["current"]
+        for field in ("observed_from", "observed_through", "source"):
+            self.assertEqual(current[field], first[field])
+        self.assertEqual(current["dataset_version"], f"import:{backfill}")
+        config = current["configuration"]
+        self.assertEqual(config["confirmation_batch_id"], original)
+        self.assertEqual(config["sales_import_batch_ids"], sorted([original, backfill]))
+        self.assertEqual(config["last_data_revision"]["reason"], "historical_sales_backfill")
+        self.assertEqual(self.commit_batch(backfill).json(), response.json())
+        duplicate = self.upload(new_data).json()["id"]
+        outside = self.upload(CSV.replace(b"0001,", b"0003,")).json()["id"]
+        for batch_id in (duplicate, outside):
+            result = self.commit_batch(batch_id)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["coverage_changes"], [])
+        with Session(self.engine) as db:
+            self.assertEqual(db.scalar(select(models.ForecastCoverage.dataset_version)), f"import:{backfill}")
 
     def test_coverage_failure_rolls_back_sales_and_allows_plain_commit(self):
         original = self.upload(CSV.replace(b"0001,", b"0000,").replace(b"2020-11-16", b"2020-11-12")).json()["id"]

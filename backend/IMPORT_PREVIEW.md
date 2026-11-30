@@ -2,10 +2,15 @@
 
 Active administrators can submit a preview, inspect its validation report, and commit a
 ready batch. Preview writes staging data only. Commit records historical sales and
-leaves current stock and inventory logs untouched. Forecast coverage changes only
-when the admin includes an explicit confirmation.
+leaves current stock and inventory logs untouched. Coverage dates change only
+with explicit confirmation. New sales inside a confirmed window advance its
+dataset revision and record the backfill in the audit.
 
 ## Requests
+
+- `GET /imports/sources` returns the configured source IDs in sorted order, for
+  example `{"sources":["business-sales"]}`. Use these IDs for the source selector
+  and the `X-Import-Source` upload header.
 
 - `POST /imports/preview` accepts the UTF-8 CSV bytes as the request body with
   `Content-Type: text/csv` and `X-Import-Source: business-sales`.

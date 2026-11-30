@@ -111,6 +111,10 @@ class ImportPreviewRow(BaseModel):
     issues: list[ImportIssue]
 
 
+class ImportSources(BaseModel):
+    sources: list[str]
+
+
 class ImportPreviewPage(BaseModel):
     items: list[ImportPreview]
     next_offset: int | None
