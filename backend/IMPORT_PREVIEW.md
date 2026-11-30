@@ -23,6 +23,11 @@ when the admin includes an explicit confirmation.
 
 Include the usual administrator bearer token. Preview creation returns HTTP 201 for a
 staged `ready` or `blocked` batch. Check the status and report before proceeding.
+The report's `invoice_breakdown` shows `new`, `duplicate`, and `conflicting` invoice
+counts as of preview. A conflicting invoice blocks the batch and adds an
+`invoice_conflict` issue to its first row. The breakdown is null for structurally
+invalid files and older previews. Commit rechecks invoice identities and reports the
+final counts in `commit_summary`.
 Issues that apply to the whole file appear on the batch. Issues attached to data records
 appear on the row report. Row numbers refer to the first physical line of a record.
 
@@ -59,9 +64,9 @@ reviewed rows at commit time.
 3. Repeat with the same ID and key as the same admin to retrieve the original result.
    Preview the file again under the same source and commit the new batch to see two
    duplicate invoices and zero new sales.
-4. Change the quantity in one of the previously imported invoices. Preview and
-   commit it under the same source. Expect HTTP 409 with `invoice_conflict`; the
-   entire batch stays uncommitted.
+4. Change the quantity in one of the previously imported invoices and preview it
+   under the same source. Expect HTTP 201 with status `blocked`, one conflicting
+   invoice, and an `invoice_conflict` row issue.
 
 Invoice identity is the pair of configured source and source invoice number.
 The file checksum records provenance. Overlapping exports may have different

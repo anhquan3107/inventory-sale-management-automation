@@ -4,6 +4,7 @@ from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 import json
+from typing import Literal
 from uuid import uuid4
 
 from sqlalchemy import and_, delete, insert, or_, select
@@ -17,7 +18,7 @@ from models.sales_item import SalesItem
 from models.sales_order import SalesOrder
 from schemas.sales_import import CoverageConfirmation
 from services.import_validation import (
-    Invoice, MAX_COLUMNS, MAX_HEADER, MAX_IDENTIFIER, SalesLine, validate_sales_csv,
+    Invoice, Issue, MAX_COLUMNS, MAX_HEADER, MAX_IDENTIFIER, SalesLine, validate_sales_csv,
 )
 
 
@@ -71,11 +72,24 @@ def stage_preview(
         return products
 
     result = validate_sales_csv(data, lookup_products, mapping, now=now)
+    ready = result.ready
+    invoice_breakdown = None
+    issues = list(result.issues)
+    if ready:
+        invoice_breakdown = {"new": 0, "duplicate": 0, "conflicting": 0}
+        for invoice, status in _classify_invoices(db, source_system, result.invoices):
+            invoice_breakdown[status] += 1
+            if status == "conflicting":
+                issues.append(Issue(
+                    "invoice_conflict", _invoice_conflict_message(invoice.number),
+                    invoice.lines[0].row, "invoice_no",
+                ))
+        ready = invoice_breakdown["conflicting"] == 0
     batch_id = str(uuid4())
     batch_issues = []
     row_issues = defaultdict(list)
     row_numbers = {number for number, _ in result.rows}
-    for issue in result.issues:
+    for issue in issues:
         if issue.row in row_numbers:
             row_issues[issue.row].append(asdict(issue))
         else:
@@ -86,14 +100,15 @@ def stage_preview(
         "row_count": result.row_count,
         "valid_row_count": sum(row is not None for _, row in result.rows),
         "eligible_invoice_count": len(result.invoices),
-        "error_count": sum(not issue.warning for issue in result.issues),
-        "warning_count": sum(issue.warning for issue in result.issues),
+        "invoice_breakdown": invoice_breakdown,
+        "error_count": sum(not issue.warning for issue in issues),
+        "warning_count": sum(issue.warning for issue in issues),
         "issues": batch_issues,
     }
     batch = ImportBatch(
         id=batch_id, source_system=source_system, file_name=file_name,
         file_sha256=sha256(data).hexdigest(), parser_version=PARSER_VERSION,
-        mapping=mapping, status="ready" if result.ready else "blocked", report=report,
+        mapping=mapping, status="ready" if ready else "blocked", report=report,
         uploaded_by_user_id=user_id, created_at=now, expires_at=now + PREVIEW_LIFETIME,
     )
 
@@ -114,7 +129,7 @@ def stage_preview(
             }
         rows.append({"batch_id": batch_id, "row_number": number,
                      "normalized": normalized, "issues": row_issues.get(number, [])})
-    if result.ready:
+    if ready:
         report["validation_fingerprint"] = _validation_fingerprint(
             (row["row_number"], row["normalized"]) for row in rows
         )
@@ -171,17 +186,12 @@ def commit_preview(
                     "Declare coverage for products in the preview and only through a completed UTC day.",
                 )
         _lock_products(db, expected_products)
-        existing = _existing_invoices(db, batch.source_system, sorted(invoices))
         new_invoices = []
-        for number, invoice in sorted(invoices.items()):
-            previous = existing.get(number)
-            if previous is None:
+        for invoice, status in _classify_invoices(db, batch.source_system, tuple(invoices.values())):
+            if status == "new":
                 new_invoices.append(invoice)
-            elif previous != invoice.fingerprint:
-                raise ImportCommitError(
-                    409, "invoice_conflict",
-                    f"Invoice {number!r} differs from the previously imported invoice. Review the source export.",
-                )
+            elif status == "conflicting":
+                raise ImportCommitError(409, "invoice_conflict", _invoice_conflict_message(invoice.number))
 
         orders = [
             SalesOrder(
@@ -324,10 +334,27 @@ def _lock_products(db: Session, expected_products: dict[int, str]) -> None:
             raise ImportCommitError(409, "stale_products", "A mapped product changed. Upload the CSV again.")
 
 
-def _existing_invoices(db: Session, source_system: str, numbers: list[str]) -> dict[str, str]:
+def _invoice_conflict_message(number: str) -> str:
+    return f"Invoice {number!r} differs from the previously imported invoice. Review the source export."
+
+
+def _classify_invoices(
+    db: Session, source_system: str, invoices: tuple[Invoice, ...],
+) -> list[tuple[Invoice, Literal["new", "duplicate", "conflicting"]]]:
+    ordered = sorted(invoices, key=lambda invoice: invoice.number)
+    numbers = [invoice.number for invoice in ordered]
     existing = {}
     for start in range(0, len(numbers), 1000):
         existing.update(db.execute(select(ImportInvoice.invoice_no, ImportInvoice.fingerprint).where(
             ImportInvoice.source_system == source_system, ImportInvoice.invoice_no.in_(numbers[start:start + 1000]),
         )).tuples().all())
-    return existing
+    classified = []
+    for invoice in ordered:
+        previous = existing.get(invoice.number)
+        if previous is None:
+            classified.append((invoice, "new"))
+        elif previous == invoice.fingerprint:
+            classified.append((invoice, "duplicate"))
+        else:
+            classified.append((invoice, "conflicting"))
+    return classified

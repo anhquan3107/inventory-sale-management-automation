@@ -252,19 +252,38 @@ class ImportPreviewTests(unittest.TestCase):
         self.assertEqual(self.commit_batch(self.upload().json()["id"]).status_code, 200)
         header, coffee, tea = CSV.splitlines(keepends=True)
         second = b"0002,COF,1,1.00,2020-11-18T11:00:00Z,OFFLINE\n"
-        batch_id = self.upload(header + tea + second + coffee).json()["id"]
-        summary = self.commit_batch(batch_id).json()["commit_summary"]
+        preview = self.upload(header + tea + second + coffee).json()
+        self.assertEqual(preview["report"]["invoice_breakdown"], {"new": 1, "duplicate": 1, "conflicting": 0})
+        summary = self.commit_batch(preview["id"]).json()["commit_summary"]
         self.assertEqual(summary, {
             "imported_invoices": 1, "duplicate_invoices": 1, "imported_items": 1, "imported_total": "1.00",
         })
         new_invoice = b"0000,COF,1,1.00,2020-11-18T11:00:00Z,OFFLINE\n"
         changed = header + new_invoice + coffee.replace(b"12.50", b"12.51") + tea
-        batch_id = self.upload(changed).json()["id"]
-        self.assertEqual(self.commit_batch(batch_id).json()["detail"]["code"], "invoice_conflict")
+        preview = self.upload(changed).json()
+        batch_id = preview["id"]
+        self.assertEqual(preview["status"], "blocked")
+        self.assertEqual(preview["report"]["invoice_breakdown"], {"new": 1, "duplicate": 0, "conflicting": 1})
+        self.assertEqual(preview["report"]["error_count"], 1)
+        rows = self.client.get(f"/imports/{batch_id}/rows").json()["items"]
+        self.assertEqual(rows[1]["issues"][0]["code"], "invoice_conflict")
+        self.assertEqual(self.commit_batch(batch_id).json()["detail"]["code"], "batch_not_ready")
         with Session(self.engine) as db:
-            self.assertEqual(db.get(ImportBatch, batch_id).status, "ready")
+            self.assertEqual(db.get(ImportBatch, batch_id).status, "blocked")
             self.assertIsNone(db.get(ImportInvoice, ("business-sales", "0000")))
             self.assertEqual(db.scalar(select(func.count()).select_from(models.SalesOrder)), 2)
+
+    def test_commit_rechecks_invoices_after_preview(self):
+        changed = self.upload(CSV.replace(b"12.50", b"12.51")).json()
+        duplicate = self.upload().json()
+        self.assertEqual(changed["report"]["invoice_breakdown"], {"new": 1, "duplicate": 0, "conflicting": 0})
+        self.assertEqual(self.commit_batch(self.upload().json()["id"]).status_code, 200)
+        response = self.commit_batch(changed["id"])
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["detail"]["code"], "invoice_conflict")
+        response = self.commit_batch(duplicate["id"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["commit_summary"]["duplicate_invoices"], 1)
 
     def test_stale_preview_and_admin_permissions(self):
         blocked = self.upload(CSV.replace(b",TEA,", b",missing,")).json()["id"]

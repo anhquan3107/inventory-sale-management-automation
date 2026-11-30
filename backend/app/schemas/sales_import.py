@@ -12,11 +12,18 @@ class ImportIssue(BaseModel):
     warning: bool
 
 
+class InvoiceBreakdown(BaseModel):
+    new: int
+    duplicate: int
+    conflicting: int
+
+
 class PreviewReport(BaseModel):
     headers: list[str]
     row_count: int
     valid_row_count: int
     eligible_invoice_count: int
+    invoice_breakdown: InvoiceBreakdown | None = None
     error_count: int
     warning_count: int
     issues: list[ImportIssue]
