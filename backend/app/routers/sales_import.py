@@ -111,7 +111,7 @@ def commit(
     db: Session = Depends(get_db),
 ):
     try:
-        return commit_preview(db, str(batch_id), payload.request_key, int(current_user["sub"]))
+        return commit_preview(db, str(batch_id), payload.request_key, int(current_user["sub"]), payload.coverage)
     except ImportCommitError as error:
         raise HTTPException(error.status_code, detail={"code": error.code, "message": str(error)}) from None
 

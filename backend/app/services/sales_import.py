@@ -1,6 +1,6 @@
 from collections import defaultdict
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from hashlib import sha256
 import json
@@ -10,10 +10,12 @@ from sqlalchemy import and_, delete, insert, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from models.forecast_evidence import ForecastCoverage
 from models.product import Product
 from models.sales_import import ImportBatch, ImportInvoice, ImportRow
 from models.sales_item import SalesItem
 from models.sales_order import SalesOrder
+from schemas.sales_import import CoverageConfirmation
 from services.import_validation import (
     Invoice, MAX_COLUMNS, MAX_HEADER, MAX_IDENTIFIER, SalesLine, validate_sales_csv,
 )
@@ -124,13 +126,22 @@ def stage_preview(
     return batch
 
 
-def commit_preview(db: Session, batch_id: str, request_key: str, user_id: int) -> ImportBatch:
+def commit_preview(
+    db: Session, batch_id: str, request_key: str, user_id: int,
+    coverage: list[CoverageConfirmation] | None = None,
+) -> ImportBatch:
+    declarations = sorted(coverage or [], key=lambda entry: entry.product_id)
+    coverage_fingerprint = _validation_fingerprint(
+        entry.model_dump(mode="json") for entry in declarations
+    ) if declarations else None
     try:
         batch = db.scalar(select(ImportBatch).where(ImportBatch.id == batch_id).with_for_update())
         if batch is None:
             raise ImportCommitError(404, "batch_not_found", "Import preview was not found or has expired.")
         if batch.status == "committed":
             if batch.commit_request_key == request_key and batch.committed_by_user_id == user_id:
+                if (batch.commit_summary or {}).get("coverage_fingerprint") != coverage_fingerprint:
+                    raise ImportCommitError(409, "commit_payload_changed", "Retry with the original coverage declarations.")
                 db.commit()
                 return batch
             raise ImportCommitError(409, "already_committed", "This batch was already committed.")
@@ -153,6 +164,12 @@ def commit_preview(db: Session, batch_id: str, request_key: str, user_id: int) -
             raise ImportCommitError(409, "stale_preview", "The reviewed data changed. Upload the CSV again.")
 
         invoices, expected_products = _reviewed_invoices(rows)
+        for entry in declarations:
+            if entry.product_id not in expected_products or entry.observed_through >= now.date():
+                raise ImportCommitError(
+                    422, "invalid_coverage",
+                    "Declare coverage for products in the preview and only through a completed UTC day.",
+                )
         _lock_products(db, expected_products)
         existing = _existing_invoices(db, batch.source_system, sorted(invoices))
         new_invoices = []
@@ -190,6 +207,12 @@ def commit_preview(db: Session, batch_id: str, request_key: str, user_id: int) -
             item_count += len(invoice.lines)
             total += invoice.total
 
+        if declarations:
+            db.flush()
+        coverage_changes = [
+            _apply_coverage(db, batch, entry, user_id, now)
+            for entry in declarations
+        ]
         batch.status = "committed"
         batch.committed_at = datetime.now(timezone.utc)
         batch.committed_by_user_id = user_id
@@ -197,6 +220,7 @@ def commit_preview(db: Session, batch_id: str, request_key: str, user_id: int) -
         batch.commit_summary = {
             "imported_invoices": len(new_invoices), "duplicate_invoices": len(invoices) - len(new_invoices),
             "imported_items": item_count, "imported_total": format(total, ".2f"),
+            "coverage_changes": coverage_changes, "coverage_fingerprint": coverage_fingerprint,
         }
         db.commit()
         return batch
@@ -208,6 +232,67 @@ def commit_preview(db: Session, batch_id: str, request_key: str, user_id: int) -
     except Exception:
         db.rollback()
         raise
+
+
+def _coverage_snapshot(coverage: ForecastCoverage) -> dict:
+    return {
+        "observed_from": coverage.observed_from.isoformat(),
+        "observed_through": coverage.observed_through.isoformat(),
+        "source": coverage.source,
+        "dataset_version": coverage.dataset_version,
+        "configuration": coverage.configuration,
+    }
+
+
+def _apply_coverage(
+    db: Session, batch: ImportBatch, entry: CoverageConfirmation,
+    user_id: int, now: datetime,
+) -> dict:
+    # The product lock also serializes initial declarations and the existing forecast PUT.
+    coverage = db.scalar(select(ForecastCoverage).where(
+        ForecastCoverage.product_id == entry.product_id,
+    ).with_for_update())
+    first, last = entry.observed_from, entry.observed_through
+    previous = _coverage_snapshot(coverage) if coverage else None
+    if coverage:
+        if coverage.source != batch.source_system:
+            raise ImportCommitError(409, "coverage_source_conflict", "Existing coverage belongs to a different source.")
+        if (first - coverage.observed_through).days > 1 or (coverage.observed_from - last).days > 1:
+            raise ImportCommitError(409, "coverage_gap", "The confirmed window leaves a gap in existing coverage.")
+        first = min(first, coverage.observed_from)
+        last = max(last, coverage.observed_through)
+
+    start = datetime.combine(first, time.min, timezone.utc)
+    stop = datetime.combine(last + timedelta(days=1), time.min, timezone.utc)
+    sale_sources = select(ImportInvoice.batch_id, ImportInvoice.source_system).select_from(SalesItem).join(
+        SalesOrder, SalesOrder.id == SalesItem.sales_order_id,
+    ).outerjoin(ImportInvoice, ImportInvoice.sales_order_id == SalesOrder.id).where(
+        SalesItem.product_id == entry.product_id, SalesOrder.order_date >= start, SalesOrder.order_date < stop,
+    ).distinct()
+    import_ids = []
+    for sale_batch_id, source in db.execute(sale_sources):
+        if source != batch.source_system:
+            raise ImportCommitError(
+                409, "coverage_mixed_sales", "The coverage window includes sales outside this import source.",
+            )
+        import_ids.append(sale_batch_id)
+
+    if coverage is None:
+        coverage = ForecastCoverage(product_id=entry.product_id)
+        db.add(coverage)
+    coverage.observed_from = first
+    coverage.observed_through = last
+    coverage.source = batch.source_system
+    coverage.dataset_version = f"import:{batch.id}"
+    coverage.configuration = {
+        "confirmation": entry.model_dump(mode="json"),
+        "confirmed_by_user_id": user_id,
+        "confirmed_at": now.isoformat(),
+        "confirmation_batch_id": batch.id,
+        "sales_import_batch_ids": sorted(import_ids),
+        "previous_dataset_version": previous["dataset_version"] if previous else None,
+    }
+    return {"product_id": entry.product_id, "previous": previous, "current": _coverage_snapshot(coverage)}
 
 
 def _reviewed_invoices(rows) -> tuple[dict[str, Invoice], dict[int, str]]:

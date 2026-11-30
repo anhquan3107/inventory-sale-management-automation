@@ -25,6 +25,10 @@ class ImportBatch(Base):
     commit_request_key: Mapped[str | None] = mapped_column(String(100))
     commit_summary: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
+    @property
+    def coverage_changes(self) -> list[dict]:
+        return (self.commit_summary or {}).get("coverage_changes", [])
+
 
 class ImportRow(Base):
     __tablename__ = "import_rows"

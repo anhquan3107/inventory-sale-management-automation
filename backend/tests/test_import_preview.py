@@ -135,8 +135,85 @@ class ImportPreviewTests(unittest.TestCase):
             self.assertIsNone(db.get(ImportBatch, batch_id))
             self.assertIsNone(db.get(ImportRow, (batch_id, 2)))
 
-    def commit_batch(self, batch_id, key="confirm-001"):
-        return self.client.post(f"/imports/{batch_id}/commit", json={"request_key": key})
+    def commit_batch(self, batch_id, key="confirm-001", **options):
+        return self.client.post(f"/imports/{batch_id}/commit", json={"request_key": key, **options})
+
+    def coverage(self, first="2020-11-09", last="2020-11-15"):
+        with Session(self.engine) as db:
+            product_id = db.scalar(select(models.Product.id).where(models.Product.sku == "COF"))
+        return {
+            "product_id": product_id, "observed_from": first, "observed_through": last,
+            "product_tracked_from": "2020-11-01", "confirms_complete_sales": True,
+            "confirms_product_tracked": True, "assumptions": "Complete daily records, including zero-sales days.",
+        }
+
+    def test_coverage_create_extend_retry_and_provenance(self):
+        original = self.upload(CSV.replace(b"0001,", b"0000,").replace(b"2020-11-16", b"2020-11-12")).json()["id"]
+        response = self.commit_batch(original, coverage=[self.coverage()])
+        self.assertEqual(response.status_code, 200, response.text)
+        first = response.json()["coverage_changes"][0]
+        self.assertIsNone(first["previous"])
+        extension = self.upload().json()["id"]
+        confirmation = self.coverage("2020-11-16", "2020-11-22")
+        response = self.commit_batch(extension, coverage=[confirmation])
+        self.assertEqual(response.status_code, 200, response.text)
+        batch = response.json()
+        change = batch["coverage_changes"][0]
+        self.assertEqual(change["previous"], first["current"])
+        self.assertEqual((change["current"]["observed_from"], change["current"]["observed_through"]),
+                         ("2020-11-09", "2020-11-22"))
+        self.assertEqual(change["current"]["configuration"]["sales_import_batch_ids"], sorted([original, extension]))
+        self.assertEqual(change["current"]["configuration"]["confirmed_by_user_id"], 1)
+        self.assertEqual(self.commit_batch(extension, coverage=[confirmation]).json(), batch)
+        self.assertEqual(self.commit_batch(extension).json()["detail"]["code"], "commit_payload_changed")
+        self.assertEqual(self.client.get(f"/imports/{extension}").json(), batch)
+
+    def test_coverage_failure_rolls_back_sales_and_allows_plain_commit(self):
+        original = self.upload(CSV.replace(b"0001,", b"0000,").replace(b"2020-11-16", b"2020-11-12")).json()["id"]
+        self.assertEqual(self.commit_batch(original, coverage=[self.coverage()]).status_code, 200)
+        extension = self.upload().json()["id"]
+        response = self.commit_batch(extension, coverage=[self.coverage("2020-11-17", "2020-11-22")])
+        self.assertEqual(response.json()["detail"]["code"], "coverage_gap")
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(ImportBatch, extension).status, "ready")
+            self.assertEqual(db.scalar(select(func.count()).select_from(models.SalesOrder)), 1)
+            self.assertEqual(db.scalar(select(models.ForecastCoverage.dataset_version)), f"import:{original}")
+        response = self.commit_batch(extension)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["coverage_changes"], [])
+
+    def test_duplicate_only_commit_can_declare_coverage_but_mixed_sales_cannot(self):
+        self.assertEqual(self.commit_batch(self.upload().json()["id"]).status_code, 200)
+        batch_id = self.upload().json()["id"]
+        declaration = self.coverage("2020-11-16", "2020-11-22")
+        today = datetime.now(timezone.utc).date().isoformat()
+        self.assertEqual(
+            self.commit_batch(batch_id, coverage=[{**declaration, "observed_through": today}]).status_code, 422,
+        )
+        self.assertEqual(
+            self.commit_batch(batch_id, coverage=[{**declaration, "confirms_complete_sales": False}]).status_code, 422,
+        )
+        with Session(self.engine) as db:
+            order = models.SalesOrder(order_date=datetime(2020, 11, 17, tzinfo=timezone.utc),
+                                      sales_channel="OFFLINE", total_amount=10)
+            db.add(order)
+            db.flush()
+            db.add(models.SalesItem(sales_order_id=order.id, product_id=declaration["product_id"],
+                                    quantity=1, unit_price=10, line_total=10))
+            order_id = order.id
+            db.commit()
+        response = self.commit_batch(batch_id, coverage=[declaration])
+        self.assertEqual(response.json()["detail"]["code"], "coverage_mixed_sales")
+        with Session(self.engine) as db:
+            db.delete(db.scalar(select(models.SalesItem).where(models.SalesItem.sales_order_id == order_id)))
+            db.flush()
+            db.delete(db.get(models.SalesOrder, order_id))
+            db.commit()
+        response = self.commit_batch(batch_id, coverage=[declaration])
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["commit_summary"]["duplicate_invoices"], 1)
+        self.assertEqual(response.json()["commit_summary"]["imported_invoices"], 0)
+        self.assertEqual(len(response.json()["coverage_changes"]), 1)
 
     def test_commit_totals_retry_and_stock_preservation(self):
         data = CSV + b"0002,COF,3,12.50,2020-11-18T11:00:00Z,OFFLINE\n"

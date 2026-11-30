@@ -2,7 +2,8 @@
 
 Active administrators can submit a preview, inspect its validation report, and commit a
 ready batch. Preview writes staging data only. Commit records historical sales and
-leaves current stock, inventory logs, and forecast coverage untouched.
+leaves current stock and inventory logs untouched. Forecast coverage changes only
+when the admin includes an explicit confirmation.
 
 ## Requests
 
@@ -65,3 +66,36 @@ reviewed rows at commit time.
 Invoice identity is the pair of configured source and source invoice number.
 The file checksum records provenance. Overlapping exports may have different
 checksums and still contain the same business invoices.
+
+## Optional coverage confirmation
+
+In Swagger, add `coverage` to the commit body. Use a product ID from the preview
+rows. Confirm only a period with complete recorded sales, including zero-sales
+days, during which the product was tracked and available. The confirmation does
+not establish that the product never stocked out.
+
+```json
+{
+  "request_key": "coverage-review-001",
+  "coverage": [{
+    "product_id": 1,
+    "observed_from": "2026-11-16",
+    "observed_through": "2026-11-22",
+    "product_tracked_from": "2026-11-16",
+    "confirms_complete_sales": true,
+    "confirms_product_tracked": true,
+    "assumptions": "Full export reconciled against daily sales records."
+  }]
+}
+```
+
+Dates are UTC and inclusive. The window must end before the current UTC day.
+Existing windows can be extended with overlapping or adjacent confirmations from
+the same source. Windows containing sales outside that source are rejected.
+An invalid declaration rolls back the entire commit. Correct the declaration or
+omit coverage to commit sales alone.
+
+`coverage_changes` shows the previous and current windows, the revision, the
+administrator's attestation, and the contributing import batch IDs. Retrying a
+committed batch requires the same coverage payload and request key. A fresh
+duplicate-only batch can add coverage without inserting sales again.
