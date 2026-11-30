@@ -88,8 +88,8 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
             RecommendationDecision.recommendation_id == existing.id))
         return serialize_recommendation(existing, decision)
     run = resolve_run(db, payload["run_id"])
-    if run.as_of_date is None or not run.settings or run.settings.get("version") != "baseline-v2":
-        raise ValueError("Generate a baseline-v2 forecast first; legacy runs cannot drive recommendations")
+    if run.as_of_date is None or not run.settings or run.settings.get("version") not in {"baseline-v2", "forecast-v3"}:
+        raise ValueError("Generate a supported evaluated forecast first; legacy runs cannot drive recommendations")
     if run.as_of_date.weekday() != 0:
         raise ValueError("Weekly decisions require a Monday as_of_date; partial-week decisions are not supported")
     policy = db.scalar(select(ReplenishmentPolicy).where(

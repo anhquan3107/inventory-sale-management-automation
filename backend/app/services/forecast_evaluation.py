@@ -1,17 +1,28 @@
 """Pure forecasting and chronological evaluation functions shared by tests and API."""
 from math import sqrt
 from statistics import mean
+from datetime import date
+
+from services.forecast_xgboost import MIN_HISTORY, forecast_weekly
+from services.forecast_features import MAX_LAG
 
 
 MODEL_NAMES = ("naive", "moving_average", "exponential_smoothing")
+WEEKLY_MODEL_NAMES = (*MODEL_NAMES, "xgboost")
 MODEL_CONFIG = {"moving_average_window": 4, "smoothing_alpha": 0.35}
 
 
-def predict(history: list[float], horizon: int, model_name: str) -> list[float]:
-    if not history or horizon < 1 or model_name not in MODEL_NAMES:
+def predict(history: list[float], horizon: int, model_name: str,
+            *, periods: list[date] | None = None) -> list[float]:
+    if not history or horizon < 1 or model_name not in WEEKLY_MODEL_NAMES:
         raise ValueError("A supported model, nonempty history, and positive horizon are required")
     if any(value < 0 for value in history):
         raise ValueError("Sales quantities must be nonnegative")
+    if model_name == "xgboost":
+        if periods is None or len(periods) != len(history):
+            raise ValueError("XGBoost requires a date for each historical quantity")
+        rows = [{"period_start": day, "quantity": value} for day, value in zip(periods, history)]
+        return forecast_weekly(rows, horizon)
     if model_name == "naive":
         return [history[-1]] * horizon
     if model_name == "exponential_smoothing":
@@ -49,7 +60,9 @@ def evaluate(history: list[dict], horizon: int, granularity: str) -> dict:
     values = [row["quantity"] for row in history]
     minimum = 8 if granularity == "weekly" else 4
     result = {"status": "insufficient_history", "selected_model": "unavailable",
-              "points": [], "comparison": {}, "test_metrics": metrics([])}
+              "points": [], "comparison": {}, "test_metrics": metrics([]),
+              "candidate_status": {"xgboost": {"eligible": False,
+                  "reason": "weekly_only" if granularity != "weekly" else "insufficient_evaluation"}}}
     if len(values) < minimum:
         return result
     if not any(values):
@@ -60,12 +73,28 @@ def evaluate(history: list[dict], horizon: int, granularity: str) -> dict:
     origins = sorted(i for i in (test_start - horizon * k for k in (1, 2, 3)) if i >= minimum)
     if not origins:
         return result
+    candidates = list(MODEL_NAMES)
+    if granularity == "weekly" and origins[0] >= MIN_HISTORY:
+        candidates.append("xgboost")
+        result["candidate_status"]["xgboost"] = {
+            "eligible": True, "reason": None, "required_training_history": MIN_HISTORY,
+            "earliest_origin_training_points": origins[0],
+            "final_fit_training_rows": len(values) - MAX_LAG,
+        }
+    else:
+        result["candidate_status"]["xgboost"] = {
+            "eligible": False,
+            "reason": "weekly_only" if granularity != "weekly" else "insufficient_history_at_earliest_validation_origin",
+            "required_training_history": MIN_HISTORY,
+            "earliest_origin_training_points": origins[0],
+        }
     points = []
     comparison = {}
-    for name in MODEL_NAMES:
+    for name in candidates:
         for split, starts in (("validation", origins), ("test", [test_start])):
             for origin in starts:
-                forecasts = predict(values[:origin], horizon, name)
+                forecasts = predict(values[:origin], horizon, name,
+                                    periods=[row["period_start"] for row in history[:origin]])
                 for step, forecast in enumerate(forecasts, start=1):
                     points.append({"model_name": name, "split": split,
                                    "origin": history[origin]["period_start"],
@@ -82,7 +111,7 @@ def evaluate(history: list[dict], horizon: int, granularity: str) -> dict:
             } for split in ("validation", "test")
         }
     # Only validation chooses the winner; final test results never influence selection.
-    selected = min(MODEL_NAMES, key=lambda name: comparison[name]["validation"]["overall"]["mae"])
+    selected = min(candidates, key=lambda name: comparison[name]["validation"]["overall"]["mae"])
     result.update(status="evaluated", selected_model=selected, points=points, comparison=comparison,
                   test_metrics=comparison[selected]["test"]["overall"])
     return result

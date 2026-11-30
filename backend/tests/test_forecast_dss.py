@@ -424,7 +424,7 @@ class ApiTests(DatabaseFixture):
         self.assertEqual(self.client.put(f"/forecast/coverage/{product.id}", json=payload).status_code, 200)
 
     def test_forecast_and_decision_api(self):
-        seeded = seed_demo_sales(self.db, days=364)
+        seeded = seed_demo_sales(self.db, days=728)
         pid = seeded["product_ids"][0]
         response = self.client.post("/forecast/generate", json={"product_ids": [pid],
                                     "as_of_date": "2026-11-16", "weekly_horizon": 8, "monthly_horizon": 3})
@@ -432,9 +432,12 @@ class ApiTests(DatabaseFixture):
         run_id = response.json()["run_id"]
         accuracy = self.client.get("/forecast/accuracy", params={"run_id": run_id}).json()
         self.assertEqual(accuracy["items"][0]["details"]["status"], "evaluated")
+        self.assertIn("xgboost", accuracy["items"][0]["details"]["comparison"])
+        self.assertTrue(accuracy["items"][0]["details"]["candidate_status"]["xgboost"]["eligible"])
         points = self.client.get("/forecast/backtest-points", params={"run_id": run_id, "product_id": pid})
         self.assertEqual(points.status_code, 200)
         self.assertTrue(points.json())
+        self.assertIn("xgboost", {point["model_name"] for point in points.json()})
         rec = self.client.post("/decisions/generate", json={"request_key": "api", "run_id": run_id,
                                "product_id": pid, "mode": "simulation", "simulated_on_hand": 5})
         self.assertEqual(rec.status_code, 200, rec.text)

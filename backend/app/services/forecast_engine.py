@@ -12,6 +12,7 @@ from models.forecast_run import ForecastRun
 from models.product import Product
 from services.forecast_data_prep import add_period, get_history, list_active_product_ids, period_start
 from services.forecast_evaluation import MODEL_CONFIG, evaluate, predict
+from services.forecast_xgboost import model_metadata
 
 
 def _decimal(value):
@@ -33,7 +34,8 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
         run = ForecastRun(run_id=str(uuid4()), weekly_horizon=weekly_horizon,
                           monthly_horizon=monthly_horizon, total_products=len(ids),
                           generated_by_user_id=generated_by_user_id, status="completed", as_of_date=as_of_date,
-                          settings={"version": "baseline-v2", "models": MODEL_CONFIG,
+                          settings={"version": "forecast-v3", "models": MODEL_CONFIG,
+                                    "xgboost": model_metadata(), "evaluation_version": "weekly-xgboost-v1",
                                     "selection_metric": "validation_mae", "test": "last_full_horizon",
                                     "interval_method": "not_calibrated_bounds_omitted",
                                     "date_basis": "UTC calendar date", "product_ids": ids})
@@ -54,6 +56,7 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
                            "history": [{"period_start": r["period_start"].isoformat(), "quantity": r["quantity"]}
                                        for r in rows],
                            "comparison": evaluation["comparison"],
+                           "candidate_status": evaluation["candidate_status"],
                            "selection_metric": "validation_mae", "accuracy_split": "test",
                            "interval_method": "unavailable_until_calibrated"}
                 score = evaluation["test_metrics"]
@@ -66,7 +69,8 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
                 if selected == "unavailable":
                     unavailable += 1
                     continue
-                forecasts = predict([r["quantity"] for r in rows], horizon, selected)
+                forecasts = predict([r["quantity"] for r in rows], horizon, selected,
+                                    periods=[r["period_start"] for r in rows])
                 start = period_start(as_of_date, granularity)
                 for step, quantity in enumerate(forecasts, start=1):
                     target = add_period(start, granularity, step - 1)
