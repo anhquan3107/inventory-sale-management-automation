@@ -7,6 +7,7 @@ import Dashboard from '../pages/Dashboard'
 import Sales from '../pages/Sales'
 import Inventory from '../pages/Inventory'
 import Products from '../pages/Products'
+import Imports from '../pages/Imports'
 
 export const protectedRoutes: RouteObject[] = [
   {
@@ -19,6 +20,7 @@ export const protectedRoutes: RouteObject[] = [
           { path: '/sales', element: <Sales /> },
           { path: '/products', element: <Products /> },
           { path: '/inventory', element: <Inventory /> },
+          { path: '/imports', element: <Imports /> },
         ],
       },
       {

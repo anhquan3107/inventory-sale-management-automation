@@ -14,8 +14,10 @@ import {
   ShoppingCart as SalesIcon,
   Category as CategoryIcon,
   Inventory as InventoryIcon,
+  FileUpload as ImportsIcon,
 } from '@mui/icons-material'
 import { useNavigate, useLocation } from 'react-router-dom'
+import { useAuth } from '../../hooks/use-auth'
 
 const DRAWER_WIDTH = 240
 
@@ -24,11 +26,13 @@ const navItems = [
   { label: 'Sales', path: '/sales', icon: <SalesIcon /> },
   { label: 'Products', path: '/products', icon: <CategoryIcon /> },
   { label: 'Inventory', path: '/inventory', icon: <InventoryIcon /> },
+  { label: 'Imports', path: '/imports', icon: <ImportsIcon />, adminOnly: true },
 ]
 
 const Sidebar = () => {
   const navigate = useNavigate()
   const location = useLocation()
+  const { user } = useAuth()
 
   return (
     <Drawer
@@ -66,7 +70,7 @@ const Sidebar = () => {
       <Divider />
 
       <List sx={{ px: 1, pt: 1 }}>
-        {navItems.map((item) => {
+        {navItems.filter((item) => !item.adminOnly || user?.role === 'admin').map((item) => {
           const isActive = location.pathname === item.path
 
           return (

@@ -11,6 +11,7 @@ const DashboardLayout = () => {
       <Box
         sx={{
           flexGrow: 1,
+          minWidth: 0,
           display: 'flex',
           flexDirection: 'column',
           ml: 0,
