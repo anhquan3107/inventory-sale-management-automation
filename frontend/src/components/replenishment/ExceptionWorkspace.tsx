@@ -3,12 +3,13 @@ import {
   Alert, Box, Button, Chip, CircularProgress, Grid, MenuItem, Paper, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TablePagination, TableRow, TextField, Typography,
 } from '@mui/material'
-import { decisionError, replenishmentApi } from '../../api/replenishment'
+import { decisionApi } from '../../api/decision'
+import { apiErrorMessage } from '../../api/errors'
 import type {
   ExceptionClassification, ExceptionQuery, ExceptionScope, InventoryExceptionPage,
   Recommendation, RecommendationMode, ReviewStatus,
 } from '../../types/replenishment'
-import { formatDay, formatQuantity } from './format'
+import { formatDay, formatQuantity } from '../../utils/format'
 
 const classificationLabels: Record<ExceptionClassification, string> = {
   shortage_within_lead_time: 'Shortage within lead time',
@@ -60,11 +61,11 @@ export default function ExceptionWorkspace({ initialScope, refreshKey, onOpen }:
   useEffect(() => {
     if (!query) return
     const controller = new AbortController()
-    replenishmentApi.exceptions(query, controller.signal)
+    decisionApi.exceptions(query, controller.signal)
       .then((page) => { if (!controller.signal.aborted) setResult({ query, refreshKey, page }) })
       .catch((error) => {
         if (!controller.signal.aborted) setResult({
-          query, refreshKey, error: decisionError(error, 'Could not load inventory exceptions. Try again.'),
+          query, refreshKey, error: apiErrorMessage(error, 'Could not load inventory exceptions. Try again.'),
         })
       })
     return () => controller.abort()
@@ -83,9 +84,9 @@ export default function ExceptionWorkspace({ initialScope, refreshKey, onOpen }:
     setOpeningId(id)
     setDetailError('')
     try {
-      onOpen(await replenishmentApi.recommendation(id))
+      onOpen(await decisionApi.recommendation(id))
     } catch (error) {
-      setDetailError(decisionError(error, 'Could not load this recommendation. Try again.'))
+      setDetailError(apiErrorMessage(error, 'Could not load this recommendation. Try again.'))
     } finally {
       setOpeningId(null)
     }

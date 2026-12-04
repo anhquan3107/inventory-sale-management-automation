@@ -1,11 +1,12 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { Alert, Button, Checkbox, FormControlLabel, Grid, IconButton, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
-import { decisionError, replenishmentApi } from '../../api/replenishment'
+import { decisionApi } from '../../api/decision'
+import { apiErrorMessage } from '../../api/errors'
 import type {
   Recommendation, RecommendationMode, RecommendationRequest, ReplenishmentPolicy, WeeklyForecast,
 } from '../../types/replenishment'
-import { forecastIssue, integerInRange, isMonday, todayUtc } from './format'
+import { forecastIssue, integerInRange, isMonday, todayUtc } from '../../utils/format'
 
 interface ReceiptDraft {
   id: number
@@ -79,11 +80,11 @@ export default function ScenarioForm({ productId, policy, policyDirty, forecast,
     setBusy(true)
     setError('')
     try {
-      const result = await replenishmentApi.generateRecommendation({ ...input, request_key: key })
+      const result = await decisionApi.generateRecommendation({ ...input, request_key: key })
       retry.current = null
       onGenerate(result)
     } catch (error) {
-      setError(decisionError(error, 'Could not generate the recommendation. Retry to recover the same request.'))
+      setError(apiErrorMessage(error, 'Could not generate the recommendation. Retry to recover the same request.'))
     } finally {
       setBusy(false)
     }

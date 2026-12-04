@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { Alert, Button, Paper, Stack, TextField, Typography } from '@mui/material'
-import { decisionError, replenishmentApi } from '../../api/replenishment'
+import { forecastApi } from '../../api/forecast'
+import { apiErrorMessage } from '../../api/errors'
 import type { WeeklyForecast } from '../../types/replenishment'
-import { forecastIssue, formatDay, modelLabel, weekLabel } from './format'
+import { forecastIssue, formatDay, modelLabel, weekLabel } from '../../utils/format'
 
 interface Props {
   productId: number
@@ -24,9 +25,9 @@ export default function SavedForecastForm({ productId, protectionWeeks, forecast
     setError('')
     onForecast(null)
     try {
-      onForecast(await replenishmentApi.weeklyForecast(productId, runId.trim()))
+      onForecast(await forecastApi.weeklyForecast(productId, runId.trim()))
     } catch (error) {
-      setError(decisionError(error, 'Could not load the weekly forecast. Try again.'))
+      setError(apiErrorMessage(error, 'Could not load the weekly forecast. Try again.'))
     } finally {
       setBusy(false)
     }

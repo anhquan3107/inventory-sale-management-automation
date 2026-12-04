@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material'
 import type { SalesCoverage, WeeklyForecast } from '../../types/replenishment'
-import { decisionError, replenishmentApi } from '../../api/replenishment'
-import { addDays, forecastIssue, formatDay, formatQuantity, isMonday, lastMonday, modelLabel, todayUtc, weekLabel } from './format'
+import { forecastApi } from '../../api/forecast'
+import { apiErrorMessage } from '../../api/errors'
+import { addDays, forecastIssue, formatDay, formatQuantity, isMonday, lastMonday, modelLabel, todayUtc, weekLabel } from '../../utils/format'
 import CoverageDialog from './CoverageDialog'
 
 interface Props {
@@ -38,14 +39,14 @@ export default function ForecastForm({ productId, protectionWeeks, policyDirty, 
     let createdRunId: string | undefined
     try {
       if (action === 'generate' && protectionWeeks) {
-        createdRunId = await replenishmentApi.generateForecast(productId, date, protectionWeeks)
+        createdRunId = await forecastApi.generateForecast(productId, date, protectionWeeks)
         setRunId(createdRunId)
       }
-      const result = await replenishmentApi.weeklyForecast(productId, createdRunId ?? (runId.trim() || undefined))
+      const result = await forecastApi.weeklyForecast(productId, createdRunId ?? (runId.trim() || undefined))
       onForecast(result)
       if (result.as_of_date && isMonday(result.as_of_date)) setDate(result.as_of_date)
     } catch (error) {
-      const message = decisionError(error, 'Could not load the weekly forecast. Try again.')
+      const message = apiErrorMessage(error, 'Could not load the weekly forecast. Try again.')
       setError(createdRunId ? `Forecast saved. Use its run ID to reload the evidence. ${message}` : message)
     } finally {
       setBusy(null)

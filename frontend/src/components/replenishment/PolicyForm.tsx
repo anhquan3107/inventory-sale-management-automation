@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { Alert, Button, Grid, InputAdornment, Paper, Stack, TextField, Typography } from '@mui/material'
-import { decisionError, replenishmentApi } from '../../api/replenishment'
+import { decisionApi } from '../../api/decision'
+import { apiErrorMessage } from '../../api/errors'
 import type { PolicyValues, ReplenishmentPolicy } from '../../types/replenishment'
-import { integerInRange, weekLabel } from './format'
+import { integerInRange, weekLabel } from '../../utils/format'
 
 const defaults: PolicyValues = {
   lead_time_weeks: 1,
@@ -80,7 +81,7 @@ export default function PolicyForm({ productId, policy, onSave, onDirtyChange }:
     setSaving(true)
     setError('')
     try {
-      const result = await replenishmentApi.savePolicy(productId, {
+      const result = await decisionApi.savePolicy(productId, {
         lead_time_weeks: Number(draft.lead_time_weeks),
         review_interval_weeks: Number(draft.review_interval_weeks),
         safety_stock: Number(draft.safety_stock),
@@ -92,7 +93,7 @@ export default function PolicyForm({ productId, policy, onSave, onDirtyChange }:
       onDirtyChange(false)
       setSaved(true)
     } catch (error) {
-      setError(decisionError(error, 'Could not save the replenishment policy. Try again.'))
+      setError(apiErrorMessage(error, 'Could not save the replenishment policy. Try again.'))
     } finally {
       setSaving(false)
     }

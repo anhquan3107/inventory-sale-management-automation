@@ -3,10 +3,11 @@ import {
   Alert, Button, Chip, CircularProgress, Paper, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, Typography,
 } from '@mui/material'
-import { decisionError, replenishmentApi } from '../../api/replenishment'
+import { decisionApi } from '../../api/decision'
+import { apiErrorMessage } from '../../api/errors'
 import type { ProductResponse } from '../../types/product'
 import type { Recommendation } from '../../types/replenishment'
-import { formatDay, formatQuantity } from './format'
+import { formatDay, formatQuantity } from '../../utils/format'
 
 const pageSize = 10
 
@@ -34,11 +35,11 @@ export default function RecommendationHistory({ products, reviewed, onOpen }: Pr
 
   useEffect(() => {
     let ignore = false
-    replenishmentApi.recommendations(pageSize + 1, offset)
+    decisionApi.recommendations(pageSize + 1, offset)
       .then((items) => { if (!ignore) setPage({ key, items, error: '' }) })
       .catch((error) => {
         if (!ignore) setPage({
-          key, items: [], error: decisionError(error, 'Could not load recommendations. Try again.'),
+          key, items: [], error: apiErrorMessage(error, 'Could not load recommendations. Try again.'),
         })
       })
     return () => { ignore = true }

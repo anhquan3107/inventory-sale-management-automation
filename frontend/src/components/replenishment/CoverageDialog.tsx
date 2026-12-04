@@ -3,9 +3,10 @@ import {
   Alert, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle,
   FormControlLabel, Grid, Stack, TextField, Typography,
 } from '@mui/material'
-import { decisionError, replenishmentApi } from '../../api/replenishment'
+import { forecastApi } from '../../api/forecast'
+import { apiErrorMessage } from '../../api/errors'
 import type { SalesCoverage } from '../../types/replenishment'
-import { addDays, todayUtc } from './format'
+import { addDays, todayUtc } from '../../utils/format'
 
 interface Props {
   productId: number
@@ -45,7 +46,7 @@ export default function CoverageDialog({ productId, coverage, onSave, onClose }:
     setSaving(true)
     setError('')
     try {
-      onSave(await replenishmentApi.saveCoverage(productId, {
+      onSave(await forecastApi.saveCoverage(productId, {
         observed_from: from,
         observed_through: through,
         source: source.trim(),
@@ -54,7 +55,7 @@ export default function CoverageDialog({ productId, coverage, onSave, onClose }:
       }))
       onClose()
     } catch (error) {
-      setError(decisionError(error, 'Could not save sales coverage. Try again.'))
+      setError(apiErrorMessage(error, 'Could not save sales coverage. Try again.'))
     } finally {
       setSaving(false)
     }

@@ -4,9 +4,10 @@ import {
   Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography,
 } from '@mui/material'
 import { isAxiosError } from 'axios'
-import { decisionError, replenishmentApi } from '../../api/replenishment'
+import { decisionApi } from '../../api/decision'
+import { apiErrorMessage } from '../../api/errors'
 import type { DecisionAction, Recommendation } from '../../types/replenishment'
-import { formatDay, formatQuantity, formatTimestamp, integerInRange, modelLabel, weekLabel } from './format'
+import { formatDay, formatQuantity, formatTimestamp, integerInRange, modelLabel, weekLabel } from '../../utils/format'
 
 interface Props {
   recommendation: Recommendation
@@ -47,17 +48,17 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     setBusy(true)
     setError('')
     try {
-      onUpdate(await replenishmentApi.review(recommendation.id, {
+      onUpdate(await decisionApi.review(recommendation.id, {
         action: reviewAction,
         ...(reviewAction === 'modified' && { quantity: revisedQuantity }),
         ...(reason.trim() && { reason: reason.trim() }),
       }))
     } catch (error) {
       if (isAxiosError(error) && error.response?.status === 409) {
-        const current = await replenishmentApi.recommendation(recommendation.id).catch(() => null)
+        const current = await decisionApi.recommendation(recommendation.id).catch(() => null)
         if (current && current.status !== 'pending') onUpdate(current)
       }
-      setError(decisionError(error, 'Could not record the decision. Try again.'))
+      setError(apiErrorMessage(error, 'Could not record the decision. Try again.'))
     } finally {
       setBusy(false)
     }

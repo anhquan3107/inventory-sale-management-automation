@@ -1,5 +1,3 @@
-import { lazy, Suspense } from 'react'
-import { Box, CircularProgress } from '@mui/material'
 import type { RouteObject } from 'react-router-dom'
 
 import ProtectedRoute from '../components/ProtectedRoute'
@@ -9,8 +7,8 @@ import Dashboard from '../pages/Dashboard'
 import Sales from '../pages/Sales'
 import Inventory from '../pages/Inventory'
 import Products from '../pages/Products'
-
-const Replenishment = lazy(() => import('../pages/Replenishment'))
+import Decision from '../pages/Decision'
+import Replenishment from '../pages/Replenishment'
 
 export const protectedRoutes: RouteObject[] = [
   {
@@ -23,42 +21,8 @@ export const protectedRoutes: RouteObject[] = [
           { path: '/sales', element: <Sales /> },
           { path: '/products', element: <Products /> },
           { path: '/inventory', element: <Inventory /> },
-          {
-            path: '/decisions',
-            element: (
-              <Suspense
-                fallback={
-                  <Box
-                    role='status'
-                    aria-label='Loading decisions'
-                    sx={{ display: 'grid', placeItems: 'center', py: 6 }}
-                  >
-                    <CircularProgress />
-                  </Box>
-                }
-              >
-                <Replenishment decisions />
-              </Suspense>
-            ),
-          },
-          {
-            path: '/replenishment',
-            element: (
-              <Suspense
-                fallback={
-                  <Box
-                    role='status'
-                    aria-label='Loading replenishment'
-                    sx={{ display: 'grid', placeItems: 'center', py: 6 }}
-                  >
-                    <CircularProgress />
-                  </Box>
-                }
-              >
-                <Replenishment />
-              </Suspense>
-            ),
-          },
+          { path: '/decisions', element: <Decision /> },
+          { path: '/replenishment', element: <Replenishment /> },
         ],
       },
       {

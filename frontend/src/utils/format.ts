@@ -1,4 +1,4 @@
-import type { WeeklyForecast } from '../../types/replenishment'
+import type { WeeklyForecast } from '../types/replenishment'
 
 const numberFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 })
 const dayFormatter = new Intl.DateTimeFormat(undefined, {
