@@ -4,9 +4,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database.dependencies import get_db
-from models.replenishment import InventoryRecommendation, RecommendationDecision, ReplenishmentPolicy
-from schemas.replenishment import DecisionRequest, PolicyRequest, RecommendationRequest
-from services.replenishment import generate_recommendation, policy_dict, put_policy, review_recommendation, serialize_recommendation
+from models.replenishment import ReplenishmentPolicy
+from schemas.inventory_exceptions import ExceptionClassification, ExceptionMode, InventoryExceptionPage, ReviewStatus
+from schemas.replenishment import DecisionRequest, PolicyRequest, RecommendationRequest, ReplenishmentForecastResponse
+from services.forecast_engine import resolve_run
+from services.inventory_exceptions import list_exceptions
+from services.replenishment import (
+    generate_recommendation, get_recommendation, get_weekly_forecast, list_recommendations,
+    policy_dict, put_policy, review_recommendation,
+)
 from utils.security.bearer import require_admin
 
 
@@ -27,8 +33,12 @@ def execute(db, fn, *args):
 
 
 @router.put("/policies/{product_id}")
-def update_policy(product_id: int, payload: PolicyRequest, user_id: int = Depends(require_manager),
-                  db: Session = Depends(get_db)):
+def update_policy(
+    product_id: int,
+    payload: PolicyRequest,
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
     return execute(db, put_policy, product_id, payload.model_dump())
 
 
@@ -38,28 +48,74 @@ def policies(user_id: int = Depends(require_manager), db: Session = Depends(get_
 
 
 @router.post("/generate")
-def generate(payload: RecommendationRequest, user_id: int = Depends(require_manager), db: Session = Depends(get_db)):
+def generate(
+    payload: RecommendationRequest,
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
     return execute(db, generate_recommendation, payload.model_dump(), user_id)
 
 
+@router.get("/weekly-forecast", response_model=ReplenishmentForecastResponse)
+def weekly_forecast(
+    product_id: int = Query(ge=1),
+    run_id: str | None = Query(default=None, min_length=1, max_length=36),
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
+    try:
+        return get_weekly_forecast(db, product_id, run_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@router.get("/exceptions", response_model=InventoryExceptionPage)
+def exceptions(
+    run_id: str = Query(min_length=1, max_length=36),
+    mode: ExceptionMode = Query(default="simulation"),
+    classification: ExceptionClassification | None = Query(default=None),
+    review_status: ReviewStatus | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
+    if not run_id.strip():
+        raise HTTPException(status_code=422, detail="Enter a forecast run ID")
+    try:
+        run = resolve_run(db, run_id.strip())
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return list_exceptions(db, run, mode, limit, offset, classification, review_status)
+
+
 @router.get("/recommendations")
-def recommendations(limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0),
-                    user_id: int = Depends(require_manager), db: Session = Depends(get_db)):
-    rows = db.scalars(select(InventoryRecommendation).order_by(InventoryRecommendation.id.desc()).limit(limit).offset(offset))
-    return [serialize_recommendation(row, db.scalar(select(RecommendationDecision).where(
-        RecommendationDecision.recommendation_id == row.id))) for row in rows]
+def recommendations(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
+    return list_recommendations(db, limit, offset)
 
 
 @router.get("/recommendations/{recommendation_id}")
-def recommendation(recommendation_id: int, user_id: int = Depends(require_manager), db: Session = Depends(get_db)):
-    row = db.get(InventoryRecommendation, recommendation_id)
-    if row is None:
+def recommendation(
+    recommendation_id: int,
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
+    result = get_recommendation(db, recommendation_id)
+    if result is None:
         raise HTTPException(status_code=404, detail="Recommendation not found")
-    decision = db.scalar(select(RecommendationDecision).where(RecommendationDecision.recommendation_id == row.id))
-    return serialize_recommendation(row, decision)
+    return result
 
 
 @router.patch("/recommendations/{recommendation_id}")
-def review(recommendation_id: int, payload: DecisionRequest, user_id: int = Depends(require_manager),
-           db: Session = Depends(get_db)):
+def review(
+    recommendation_id: int,
+    payload: DecisionRequest,
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
     return execute(db, review_recommendation, recommendation_id, payload.model_dump(), user_id)
