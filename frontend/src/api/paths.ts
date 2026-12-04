@@ -23,6 +23,14 @@ export const API_PATHS = {
     LIST: '/sales',
     BY_ID: (orderId: number) => `/sales/${orderId}`,
   },
+  IMPORTS: {
+    LIST: '/imports',
+    SOURCES: '/imports/sources',
+    PREVIEW: '/imports/preview',
+    BY_ID: (batchId: string) => `/imports/${batchId}`,
+    ROWS: (batchId: string) => `/imports/${batchId}/rows`,
+    COMMIT: (batchId: string) => `/imports/${batchId}/commit`,
+  },
   DASHBOARD: {
     SUMMARY: '/dashboard/summary',
     REVENUE_TREND: '/dashboard/revenue-trend',
