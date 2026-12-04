@@ -1,2 +1,0 @@
-invoice_no,sku,quantity,unit_price,order_date,sales_channel
-TEST-001,DEMO2-20d90789c3d2-COF-001,2,12.50,2024-01-01T10:00:00+07:00,online

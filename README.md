@@ -1,1 +1,0 @@
-# inventory-sale-management-automation

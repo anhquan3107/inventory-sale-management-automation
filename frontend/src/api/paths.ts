@@ -38,4 +38,18 @@ export const API_PATHS = {
     LOW_STOCK: '/dashboard/low-stock',
     RECENT_SALES: '/dashboard/recent-sales',
   },
+  FORECAST: {
+    GENERATE: '/forecast/generate',
+    COVERAGE: '/forecast/coverage',
+    PRODUCT_COVERAGE: (productId: number) => `/forecast/coverage/${productId}`,
+  },
+  DECISIONS: {
+    WEEKLY_FORECAST: '/decisions/weekly-forecast',
+    POLICIES: '/decisions/policies',
+    POLICY: (productId: number) => `/decisions/policies/${productId}`,
+    GENERATE: '/decisions/generate',
+    EXCEPTIONS: '/decisions/exceptions',
+    RECOMMENDATIONS: '/decisions/recommendations',
+    RECOMMENDATION: (id: number) => `/decisions/recommendations/${id}`,
+  },
 }
