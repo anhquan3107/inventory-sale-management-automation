@@ -1,22 +1,21 @@
 import { useState, type FormEvent } from 'react'
 import { Alert, Button, Paper, Stack, TextField, Typography } from '@mui/material'
-import { forecastApi } from '../../api/forecast'
+import { decisionApi } from '../../api/decision'
 import { apiErrorMessage } from '../../api/errors'
 import type { WeeklyForecast } from '../../types/replenishment'
-import { forecastIssue, formatDay, modelLabel, weekLabel } from '../../utils/format'
+import { formatDay, modelLabel, weekLabel } from '../../utils/format'
 
 interface Props {
   productId: number
-  protectionWeeks?: number
   forecast: WeeklyForecast | null
   onForecast: (forecast: WeeklyForecast | null) => void
 }
 
-export default function SavedForecastForm({ productId, protectionWeeks, forecast, onForecast }: Props) {
+export default function SavedForecastForm({ productId, forecast, onForecast }: Props) {
   const [runId, setRunId] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const issue = forecast && forecastIssue(forecast, protectionWeeks)
+  const issue = forecast?.eligibility.reason
 
   async function load(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -25,7 +24,7 @@ export default function SavedForecastForm({ productId, protectionWeeks, forecast
     setError('')
     onForecast(null)
     try {
-      onForecast(await forecastApi.weeklyForecast(productId, runId.trim()))
+      onForecast(await decisionApi.weeklyForecast(productId, runId.trim()))
     } catch (error) {
       setError(apiErrorMessage(error, 'Could not load the weekly forecast. Try again.'))
     } finally {

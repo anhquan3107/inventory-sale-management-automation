@@ -13,7 +13,8 @@ from schemas.inventory_exceptions import (
     ExceptionClassification, ExceptionMode, InventoryException, InventoryExceptionPage, ReviewStatus,
 )
 from services.recommendation_diagnostics import DIAGNOSTICS_RULES_VERSION
-from services.replenishment import snapshot_diagnostics, validate_forecast_periods
+from services.replenishment import snapshot_diagnostics
+from services.replenishment_forecast import validate_forecast_periods
 
 
 PRIORITY = {

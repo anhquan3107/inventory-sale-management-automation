@@ -4,12 +4,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from database.dependencies import get_db
-from models.replenishment import InventoryRecommendation, RecommendationDecision, ReplenishmentPolicy
+from models.replenishment import ReplenishmentPolicy
 from schemas.inventory_exceptions import ExceptionClassification, ExceptionMode, InventoryExceptionPage, ReviewStatus
-from schemas.replenishment import DecisionRequest, PolicyRequest, RecommendationRequest
+from schemas.replenishment import DecisionRequest, PolicyRequest, RecommendationRequest, ReplenishmentForecastResponse
 from services.forecast_engine import resolve_run
 from services.inventory_exceptions import list_exceptions
-from services.replenishment import generate_recommendation, policy_dict, put_policy, review_recommendation, serialize_recommendation
+from services.replenishment import (
+    generate_recommendation, get_recommendation, get_weekly_forecast, list_recommendations,
+    policy_dict, put_policy, review_recommendation,
+)
 from utils.security.bearer import require_admin
 
 
@@ -53,6 +56,19 @@ def generate(
     return execute(db, generate_recommendation, payload.model_dump(), user_id)
 
 
+@router.get("/weekly-forecast", response_model=ReplenishmentForecastResponse)
+def weekly_forecast(
+    product_id: int = Query(ge=1),
+    run_id: str | None = Query(default=None, min_length=1, max_length=36),
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
+    try:
+        return get_weekly_forecast(db, product_id, run_id)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
 @router.get("/exceptions", response_model=InventoryExceptionPage)
 def exceptions(
     run_id: str = Query(min_length=1, max_length=36),
@@ -80,9 +96,7 @@ def recommendations(
     user_id: int = Depends(require_manager),
     db: Session = Depends(get_db),
 ):
-    rows = db.scalars(select(InventoryRecommendation).order_by(InventoryRecommendation.id.desc()).limit(limit).offset(offset))
-    return [serialize_recommendation(row, db.scalar(select(RecommendationDecision).where(
-        RecommendationDecision.recommendation_id == row.id))) for row in rows]
+    return list_recommendations(db, limit, offset)
 
 
 @router.get("/recommendations/{recommendation_id}")
@@ -91,11 +105,10 @@ def recommendation(
     user_id: int = Depends(require_manager),
     db: Session = Depends(get_db),
 ):
-    row = db.get(InventoryRecommendation, recommendation_id)
-    if row is None:
+    result = get_recommendation(db, recommendation_id)
+    if result is None:
         raise HTTPException(status_code=404, detail="Recommendation not found")
-    decision = db.scalar(select(RecommendationDecision).where(RecommendationDecision.recommendation_id == row.id))
-    return serialize_recommendation(row, decision)
+    return result
 
 
 @router.patch("/recommendations/{recommendation_id}")

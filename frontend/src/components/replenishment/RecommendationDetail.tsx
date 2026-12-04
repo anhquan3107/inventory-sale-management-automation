@@ -16,22 +16,29 @@ interface Props {
   onClose: () => void
 }
 
+const actionLabels: Record<DecisionAction, string> = {
+  approved: 'Approve suggested order',
+  modified: 'Modify quantity',
+  rejected: 'Reject recommendation',
+}
+
 export default function RecommendationDetail({ recommendation, productLabel, onUpdate, onClose }: Props) {
-  const { snapshot, decision, status } = recommendation
+  const {
+    snapshot, decision, status, evidence_available: evidenceAvailable,
+    allowed_review_actions: allowedActions, review_block_reason: reviewBlockReason,
+  } = recommendation
   const { policy, result, diagnostics } = snapshot
-  const rejectOnly = diagnostics?.status === 'unsupported_snapshot'
-    || !policy || !result || !snapshot.request || !Array.isArray(snapshot.forecast)
-    || !Array.isArray(result.projected_week_end_stock) || !snapshot.decision_date
-  const [action, setAction] = useState<DecisionAction>('approved')
+  const [action, setAction] = useState<DecisionAction>()
   const [quantity, setQuantity] = useState(String(recommendation.suggested_quantity))
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const reviewAction = rejectOnly ? 'rejected' : action
+  const reviewAction = action && allowedActions.includes(action) ? action : allowedActions[0]
+  const rejectOnly = allowedActions.length === 1 && reviewAction === 'rejected'
 
   async function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy || status !== 'pending') return
+    if (busy || !reviewAction) return
     const revisedQuantity = Number(quantity)
     if (reviewAction === 'modified') {
       if (!integerInRange(quantity, 0) || !reason.trim()) {
@@ -56,7 +63,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     } catch (error) {
       if (isAxiosError(error) && error.response?.status === 409) {
         const current = await decisionApi.recommendation(recommendation.id).catch(() => null)
-        if (current && current.status !== 'pending') onUpdate(current)
+        if (current) onUpdate(current)
       }
       setError(apiErrorMessage(error, 'Could not record the decision. Try again.'))
     } finally {
@@ -96,7 +103,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
   const dialogActions = (
     <DialogActions>
       <Button onClick={onClose} disabled={busy}>Close</Button>
-      {status === 'pending' && (
+      {reviewAction && (
         <Button
           type='submit'
           form='recommendation-review-form'
@@ -109,7 +116,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     </DialogActions>
   )
 
-  if (rejectOnly) {
+  if (!evidenceAvailable) {
     return (
       <Dialog
         open
@@ -122,8 +129,8 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
         <DialogContent dividers>
           <Stack spacing={2}>
             <Typography variant='body1' sx={{ overflowWrap: 'anywhere' }}>{productLabel}</Typography>
-            <Alert severity='warning'>This historical snapshot has incomplete evidence.</Alert>
-            {status === 'pending' ? (
+            <Alert severity='warning'>{reviewBlockReason ?? 'This historical snapshot has incomplete evidence.'}</Alert>
+            {reviewAction ? (
               <Stack id='recommendation-review-form' component='form' onSubmit={review}>
                 {reasonField}
               </Stack>
@@ -329,7 +336,8 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
             sx={{ pt: 2, borderTop: 1, borderColor: 'divider' }}
           >
             <Typography id='review-heading' variant='h6' component='h3' sx={{ mb: 1 }}>Review decision</Typography>
-            {status === 'pending' ? (
+            {reviewBlockReason && <Alert severity='warning' sx={{ mb: 1 }}>{reviewBlockReason}</Alert>}
+            {reviewAction ? (
               <Stack
                 id='recommendation-review-form'
                 component='form'
@@ -346,19 +354,19 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
                       label='Decision'
                       size='small'
                       fullWidth
-                      value={action}
+                      value={reviewAction}
                       disabled={busy}
                       onChange={(event) => {
-                        setAction(event.target.value as DecisionAction)
+                        setAction(allowedActions.find((option) => option === event.target.value))
                         setError('')
                       }}
                     >
-                      <MenuItem value='approved'>Approve suggested order</MenuItem>
-                      <MenuItem value='modified'>Modify quantity</MenuItem>
-                      <MenuItem value='rejected'>Reject recommendation</MenuItem>
+                      {allowedActions.map((option) => (
+                        <MenuItem key={option} value={option}>{actionLabels[option]}</MenuItem>
+                      ))}
                     </TextField>
                   </Grid>
-                  {action === 'modified' && (
+                  {reviewAction === 'modified' && (
                     <Grid size={{ xs: 12, sm: 6 }}>
                       <TextField
                         label='Revised quantity'

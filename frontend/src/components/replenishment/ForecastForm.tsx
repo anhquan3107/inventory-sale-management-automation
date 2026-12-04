@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react'
 import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material'
 import type { SalesCoverage, WeeklyForecast } from '../../types/replenishment'
+import { decisionApi } from '../../api/decision'
 import { forecastApi } from '../../api/forecast'
 import { apiErrorMessage } from '../../api/errors'
-import { addDays, forecastIssue, formatDay, formatQuantity, isMonday, lastMonday, modelLabel, todayUtc, weekLabel } from '../../utils/format'
+import { addDays, formatDay, formatQuantity, isMonday, lastMonday, modelLabel, todayUtc, weekLabel } from '../../utils/format'
 import CoverageDialog from './CoverageDialog'
 
 interface Props {
@@ -29,7 +30,7 @@ export default function ForecastForm({ productId, protectionWeeks, policyDirty, 
   const monday = isMonday(date) && date <= today
   const covered = !!(coverage && monday && coverage.observed_from < date
     && coverage.observed_through >= addDays(date, -1))
-  const issue = forecast && forecastIssue(forecast, protectionWeeks)
+  const issue = forecast?.eligibility.reason
 
   async function run(action: 'generate' | 'load') {
     if (busy || (action === 'generate' && (!protectionWeeks || policyDirty || !covered))) return
@@ -42,7 +43,7 @@ export default function ForecastForm({ productId, protectionWeeks, policyDirty, 
         createdRunId = await forecastApi.generateForecast(productId, date, protectionWeeks)
         setRunId(createdRunId)
       }
-      const result = await forecastApi.weeklyForecast(productId, createdRunId ?? (runId.trim() || undefined))
+      const result = await decisionApi.weeklyForecast(productId, createdRunId ?? (runId.trim() || undefined))
       onForecast(result)
       if (result.as_of_date && isMonday(result.as_of_date)) setDate(result.as_of_date)
     } catch (error) {

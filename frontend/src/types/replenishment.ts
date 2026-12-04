@@ -29,23 +29,24 @@ export interface ForecastRun {
   as_of_date: string | null
 }
 
-export interface ForecastAccuracy {
-  product_id: number
+interface ForecastAccuracy {
   selected_model: string
-  training_points: number
   mae: string | null
-  details: { status?: string; dataset_version?: string | null } | null
 }
 
-export interface ForecastPrediction {
+interface ForecastPrediction {
   horizon_step: number
   period_start: string
   predicted_quantity: string
 }
 
 export interface WeeklyForecast extends ForecastRun {
-  accuracy?: ForecastAccuracy
+  accuracy: ForecastAccuracy | null
   predictions: ForecastPrediction[]
+  eligibility: {
+    reason: string | null
+    live_reason: string | null
+  }
 }
 
 export interface SimulatedReceipt {
@@ -149,6 +150,9 @@ export interface Recommendation {
   created_at: string
   created_by_user_id: number
   decision: RecommendationDecision | null
+  evidence_available: boolean
+  allowed_review_actions: DecisionAction[]
+  review_block_reason: string | null
   snapshot: {
     request: RecommendationRequest
     policy: ReplenishmentPolicy

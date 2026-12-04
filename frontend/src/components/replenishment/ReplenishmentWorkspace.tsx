@@ -105,6 +105,15 @@ function Planning({
     setSelection((current) => current.revision === revision ? { ...current, ...values } : current)
   }
 
+  function savePolicy(saved: ReplenishmentPolicy) {
+    onSavePolicy(saved)
+    if (protectionWeeks !== saved.lead_time_weeks + saved.review_interval_weeks) {
+      setSelection((current) => current.revision === revision
+        ? { ...current, revision: current.revision + 1, policyDirty: false, forecast: null }
+        : current)
+    }
+  }
+
   return (
     <>
       <Grid size={{ xs: 12, lg: 6 }}>
@@ -160,7 +169,7 @@ function Planning({
               key={product.id}
               productId={product.id}
               policy={policy}
-              onSave={onSavePolicy}
+              onSave={savePolicy}
               onDirtyChange={(policyDirty) => updateSelection({ policyDirty })}
             />
           </Stack>
@@ -340,7 +349,9 @@ function Workspace({
           productLabel={detailProduct ? `${detailProduct.name} · ${detailProduct.sku}` : `Product #${detail.product_id}`}
           onUpdate={(result) => {
             setDetail(result)
-            setReviewed((current) => ({ ...current, [result.id]: result }))
+            if (result.status !== 'pending') {
+              setReviewed((current) => ({ ...current, [result.id]: result }))
+            }
           }}
           onClose={() => setDetail(null)}
         />

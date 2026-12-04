@@ -1,6 +1,40 @@
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+DecisionAction = Literal["approved", "modified", "rejected"]
+
+
+class ReplenishmentForecastAccuracy(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    selected_model: str
+    mae: Decimal | None
+
+
+class ReplenishmentForecastPrediction(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    horizon_step: int
+    period_start: date
+    predicted_quantity: Decimal
+
+
+class ForecastEligibility(BaseModel):
+    reason: str | None
+    live_reason: str | None
+
+
+class ReplenishmentForecastResponse(BaseModel):
+    run_id: str
+    generated_at: datetime
+    as_of_date: date | None
+    accuracy: ReplenishmentForecastAccuracy | None
+    predictions: list[ReplenishmentForecastPrediction]
+    eligibility: ForecastEligibility
 
 
 class PolicyRequest(BaseModel):
@@ -43,7 +77,7 @@ class RecommendationRequest(BaseModel):
 
 
 class DecisionRequest(BaseModel):
-    action: Literal["approved", "modified", "rejected"]
+    action: DecisionAction
     quantity: int | None = Field(default=None, ge=0)
     reason: str | None = Field(default=None, max_length=2000)
 

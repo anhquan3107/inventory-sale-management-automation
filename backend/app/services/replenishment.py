@@ -4,13 +4,13 @@ from decimal import Decimal, ROUND_CEILING
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from models.forecast_accuracy import ForecastAccuracy
-from models.forecast_prediction import ForecastPrediction
 from models.inventory import Inventory
 from models.product import Product
 from models.replenishment import InventoryRecommendation, RecommendationDecision, ReplenishmentPolicy
+from schemas.replenishment import DecisionAction
 from services.forecast_engine import resolve_run
 from services.recommendation_diagnostics import DIAGNOSTICS_RULES_VERSION, diagnose_recommendation
+from services.replenishment_forecast import forecast_eligibility_issue, live_forecast_issue, load_weekly_evidence
 
 
 def calculate_replenishment(
@@ -100,13 +100,113 @@ def snapshot_diagnostics(snapshot: dict | None) -> dict:
         return unsupported
 
 
-def serialize_recommendation(row, decision=None):
+def get_weekly_forecast(db: Session, product_id: int, run_id: str | None) -> dict:
+    run = resolve_run(db, run_id)
+    product = db.get(Product, product_id)
+    policy = db.get(ReplenishmentPolicy, product_id)
+    accuracy, predictions = load_weekly_evidence(db, run.id, product_id)
+    reason = ("Active product not found" if product is None or not product.is_active
+              else forecast_eligibility_issue(run, accuracy, predictions, policy))
+    return {
+        "run_id": run.run_id,
+        "generated_at": run.generated_at,
+        "as_of_date": run.as_of_date,
+        "accuracy": accuracy,
+        "predictions": predictions,
+        "eligibility": {"reason": reason, "live_reason": live_forecast_issue(run, date.today())},
+    }
+
+
+def has_review_evidence(snapshot: dict, diagnostics: dict) -> bool:
+    result = snapshot.get("result")
+    return (
+        diagnostics["status"] == "available"
+        and isinstance(snapshot.get("policy"), dict)
+        and isinstance(snapshot.get("request"), dict)
+        and isinstance(snapshot.get("forecast"), list)
+        and isinstance(result, dict)
+        and isinstance(result.get("projected_week_end_stock"), list)
+        and bool(snapshot.get("decision_date"))
+    )
+
+
+def snapshot_mode(snapshot: dict) -> str | None:
+    request = snapshot.get("request")
+    return snapshot.get("mode") or (request.get("mode") if isinstance(request, dict) else None)
+
+
+def order_quantity_allowed(quantity: int, policy: dict) -> bool:
+    return quantity == 0 or (
+        quantity >= policy["minimum_order_quantity"] and quantity % policy["pack_size"] == 0
+    )
+
+
+def review_options(
+    row: InventoryRecommendation,
+    evidence_available: bool,
+    product: Product | None,
+    policy: ReplenishmentPolicy | None,
+    stock: Inventory | None,
+) -> tuple[list[DecisionAction], str | None]:
+    if row.status != "pending":
+        return [], None
+    if product is None or not product.is_active:
+        return ["rejected"], "Product is no longer active"
+    if not evidence_available:
+        return ["rejected"], "Historical recommendation has incomplete evidence; generate a new recommendation"
+    if policy is None or policy_dict(policy) != row.snapshot.get("policy"):
+        return ["rejected"], "Policy changed; generate a new recommendation"
+    mode = snapshot_mode(row.snapshot)
+    if mode not in ("simulation", "live"):
+        return ["rejected"], "Historical recommendation has no inventory mode; generate a new recommendation"
+    if mode == "live" and (
+        row.snapshot.get("decision_date") != date.today().isoformat() or stock is None
+        or stock.quantity_on_hand != row.snapshot.get("on_hand")
+    ):
+        return ["rejected"], "Inventory snapshot is stale; generate a new recommendation"
+    if not order_quantity_allowed(row.suggested_quantity, row.snapshot["policy"]):
+        return ["modified", "rejected"], "Suggested quantity must respect MOQ and pack size"
+    return ["approved", "modified", "rejected"], None
+
+
+def serialize_recommendation(row, decision=None, product=None, policy=None, stock=None):
     result = {c.name: getattr(row, c.name) for c in InventoryRecommendation.__table__.columns}
     snapshot = row.snapshot if isinstance(row.snapshot, dict) else {}
-    result["snapshot"] = {**snapshot, "diagnostics": snapshot_diagnostics(snapshot)}
+    diagnostics = snapshot_diagnostics(snapshot)
+    evidence_available = has_review_evidence(snapshot, diagnostics)
+    actions, reason = review_options(row, evidence_available, product, policy, stock)
+    result["snapshot"] = {**snapshot, "diagnostics": diagnostics}
+    result["evidence_available"] = evidence_available
+    result["allowed_review_actions"] = actions
+    result["review_block_reason"] = reason
     result["decision"] = ({c.name: getattr(decision, c.name) for c in RecommendationDecision.__table__.columns}
                           if decision else None)
     return result
+
+
+def recommendation_query():
+    return select(InventoryRecommendation, RecommendationDecision, Product, ReplenishmentPolicy, Inventory).select_from(
+        InventoryRecommendation,
+    ).outerjoin(
+        RecommendationDecision, RecommendationDecision.recommendation_id == InventoryRecommendation.id,
+    ).outerjoin(
+        Product, Product.id == InventoryRecommendation.product_id,
+    ).outerjoin(
+        ReplenishmentPolicy, ReplenishmentPolicy.product_id == InventoryRecommendation.product_id,
+    ).outerjoin(
+        Inventory, Inventory.product_id == InventoryRecommendation.product_id,
+    )
+
+
+def list_recommendations(db: Session, limit: int, offset: int) -> list[dict]:
+    query = recommendation_query().order_by(InventoryRecommendation.id.desc()).limit(limit).offset(offset)
+    return [serialize_recommendation(*row) for row in db.execute(query)]
+
+
+def get_recommendation(db: Session, recommendation_id: int) -> dict | None:
+    query = recommendation_query().where(InventoryRecommendation.id == recommendation_id)
+    row = db.execute(query).one_or_none()
+    return serialize_recommendation(*row) if row is not None else None
 
 
 def generate_recommendation(db: Session, payload: dict, user_id: int):
@@ -119,26 +219,18 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
     if existing:
         if not isinstance(existing.snapshot, dict) or existing.snapshot.get("request") != payload:
             raise ValueError("request_key already belongs to different inputs")
-        decision = db.scalar(select(RecommendationDecision).where(
-            RecommendationDecision.recommendation_id == existing.id))
-        return serialize_recommendation(existing, decision)
+        return get_recommendation(db, existing.id)
     run = resolve_run(db, payload["run_id"])
-    if run.as_of_date is None or not run.settings or run.settings.get("version") != "baseline-v2":
-        raise ValueError("Generate a baseline-v2 forecast first; legacy runs cannot drive recommendations")
-    if run.as_of_date.weekday() != 0:
-        raise ValueError("Weekly decisions require a Monday as_of_date; partial-week decisions are not supported")
     policy = db.scalar(select(ReplenishmentPolicy).where(
         ReplenishmentPolicy.product_id == product.id).with_for_update())
-    if policy is None:
-        raise ValueError("Configure a replenishment policy first")
-    accuracy = db.scalar(select(ForecastAccuracy).where(
-        ForecastAccuracy.run_ref_id == run.id, ForecastAccuracy.product_id == product.id,
-        ForecastAccuracy.granularity == "weekly"))
-    if accuracy is None or not accuracy.details or accuracy.details.get("status") != "evaluated":
-        raise ValueError("An evaluated weekly forecast is required; insufficient/unknown history cannot drive orders")
+    accuracy, forecasts = load_weekly_evidence(db, run.id, product.id)
+    issue = forecast_eligibility_issue(run, accuracy, forecasts, policy)
+    if issue:
+        raise ValueError(issue)
+    inventory = None
     if payload["mode"] == "live":
-        if run.as_of_date != date.today():
-            raise ValueError("Live decisions require a forecast for today's Monday review")
+        if issue := live_forecast_issue(run, date.today()):
+            raise ValueError(issue)
         if not payload.get("confirms_no_incoming_orders"):
             raise ValueError("Confirm that no incoming supplier orders exist before using live mode")
         inventory = db.scalar(select(Inventory).where(Inventory.product_id == product.id).with_for_update())
@@ -147,10 +239,6 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
         on_hand = inventory.quantity_on_hand
     else:
         on_hand = payload["simulated_on_hand"]
-    forecasts = list(db.scalars(select(ForecastPrediction).where(
-        ForecastPrediction.run_ref_id == run.id, ForecastPrediction.product_id == product.id,
-        ForecastPrediction.granularity == "weekly").order_by(ForecastPrediction.horizon_step)))
-    validate_forecast_periods(forecasts, run.as_of_date)
     values = policy_dict(policy)
     result = calculate_replenishment([row.predicted_quantity for row in forecasts], on_hand,
                                       payload["simulated_receipts"], values)
@@ -171,13 +259,7 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
     db.add(row)
     db.commit()
     db.refresh(row)
-    return serialize_recommendation(row)
-
-
-def validate_forecast_periods(forecasts: list[ForecastPrediction], decision_date: date) -> None:
-    for index, forecast in enumerate(forecasts):
-        if forecast.horizon_step != index + 1 or forecast.period_start != decision_date + timedelta(weeks=index):
-            raise ValueError("Forecast periods are not contiguous with the decision date")
+    return serialize_recommendation(row, product=product, policy=policy, stock=inventory)
 
 
 def review_recommendation(
@@ -194,28 +276,21 @@ def review_recommendation(
         raise ValueError("Recommendation has already been reviewed")
     action = values["action"]
     if action != "rejected":
+        snapshot = row.snapshot if isinstance(row.snapshot, dict) else {}
         product = db.scalar(select(Product).where(Product.id == row.product_id).with_for_update())
-        if product is None or not product.is_active:
-            raise ValueError("Product is no longer active")
         policy = db.scalar(select(ReplenishmentPolicy).where(
             ReplenishmentPolicy.product_id == row.product_id).with_for_update())
-        if snapshot_diagnostics(row.snapshot)["status"] != "available":
-            raise ValueError("Historical recommendation has incomplete evidence; generate a new recommendation")
-        if policy is None or policy_dict(policy) != row.snapshot.get("policy"):
-            raise ValueError("Policy changed; generate a new recommendation")
-        mode = row.snapshot.get("mode") or row.snapshot.get("request", {}).get("mode")
-        if mode not in {"simulation", "live"}:
-            raise ValueError("Historical recommendation has no inventory mode; generate a new recommendation")
-        if mode == "live":
+        stock = None
+        if snapshot_mode(snapshot) == "live":
             stock = db.scalar(select(Inventory).where(Inventory.product_id == row.product_id).with_for_update())
-            if (row.snapshot.get("decision_date") != date.today().isoformat() or stock is None
-                    or stock.quantity_on_hand != row.snapshot.get("on_hand")):
-                raise ValueError("Inventory snapshot is stale; generate a new recommendation")
+        actions, reason = review_options(
+            row, has_review_evidence(snapshot, snapshot_diagnostics(snapshot)), product, policy, stock,
+        )
+        if action not in actions:
+            raise ValueError(reason)
     quantity = 0 if action == "rejected" else (values["quantity"] if action == "modified" else row.suggested_quantity)
-    if quantity:
-        policy = row.snapshot["policy"]
-        if quantity < policy["minimum_order_quantity"] or quantity % policy["pack_size"]:
-            raise ValueError("Reviewed quantity must respect MOQ and pack size")
+    if quantity and not order_quantity_allowed(quantity, row.snapshot["policy"]):
+        raise ValueError("Reviewed quantity must respect MOQ and pack size")
     decision = RecommendationDecision(recommendation_id=row.id, action=action, quantity=quantity,
                                       reason=values.get("reason"), user_id=user_id)
     db.add(decision)

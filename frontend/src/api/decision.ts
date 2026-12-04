@@ -8,11 +8,17 @@ import type {
   Recommendation,
   RecommendationRequest,
   ReplenishmentPolicy,
+  WeeklyForecast,
 } from '../types/replenishment'
 
 const { DECISIONS } = API_PATHS
 
 export const decisionApi = {
+  async weeklyForecast(productId: number, runId?: string) {
+    return (await axios.get<WeeklyForecast>(DECISIONS.WEEKLY_FORECAST, {
+      params: { product_id: productId, run_id: runId },
+    })).data
+  },
   async policies() {
     return (await axios.get<ReplenishmentPolicy[]>(DECISIONS.POLICIES)).data
   },

@@ -7,11 +7,10 @@ export default function Decision() {
     <ReplenishmentWorkspace
       title='Inventory decisions'
       description='Review projected shortages and decide how much to replenish.'
-      renderForecast={({ productId, protectionWeeks, forecast, onForecast }) => (
+      renderForecast={({ productId, forecast, onForecast }) => (
         <SavedForecastForm
           key={productId}
           productId={productId}
-          protectionWeeks={protectionWeeks}
           forecast={forecast}
           onForecast={onForecast}
         />

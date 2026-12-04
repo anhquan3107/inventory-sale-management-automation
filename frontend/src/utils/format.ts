@@ -1,5 +1,3 @@
-import type { WeeklyForecast } from '../types/replenishment'
-
 const numberFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 })
 const dayFormatter = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
@@ -45,29 +43,4 @@ export const weekLabel = (value: number) => `${value} ${value === 1 ? 'week' : '
 export function integerInRange(value: string, min: number, max = Number.MAX_SAFE_INTEGER) {
   const number = Number(value)
   return /^\d+$/.test(value.trim()) && Number.isSafeInteger(number) && number >= min && number <= max
-}
-
-const forecastStatus: Record<string, string> = {
-  unknown_coverage: 'Declare the dates with complete sales records and generate a new forecast.',
-  coverage_ends_before_cutoff: 'Extend sales coverage through the Sunday before the review, or use an earlier Monday.',
-  insufficient_history: 'This forecast needs more complete weeks of sales history for the requested horizon.',
-  no_sales_signal: 'The covered sales history has no recorded demand for this product.',
-}
-
-export function forecastIssue(forecast: WeeklyForecast, protectionWeeks?: number) {
-  const date = forecast.as_of_date
-  if (!date || !isMonday(date)) return 'Choose a forecast run with a Monday review date.'
-  const status = forecast.accuracy?.details?.status
-  if (!forecast.accuracy) return 'This forecast run does not include the selected product.'
-  if (status !== 'evaluated') {
-    return (status && forecastStatus[status]) || 'An evaluated weekly forecast is required for this product.'
-  }
-  if (!forecast.predictions.length || (protectionWeeks && forecast.predictions.length < protectionWeeks)) {
-    return 'The forecast is shorter than the saved policy’s protection period. Generate a new forecast.'
-  }
-  if (forecast.predictions.some((point, index) => point.horizon_step !== index + 1
-    || point.period_start !== addDays(date, index * 7))) {
-    return 'The weekly forecast must start on the review date and contain consecutive weeks.'
-  }
-  return ''
 }

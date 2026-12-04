@@ -6,7 +6,7 @@ import { apiErrorMessage } from '../../api/errors'
 import type {
   Recommendation, RecommendationMode, RecommendationRequest, ReplenishmentPolicy, WeeklyForecast,
 } from '../../types/replenishment'
-import { forecastIssue, integerInRange, isMonday, todayUtc } from '../../utils/format'
+import { integerInRange } from '../../utils/format'
 
 interface ReceiptDraft {
   id: number
@@ -31,15 +31,11 @@ export default function ScenarioForm({ productId, policy, policyDirty, forecast,
   const [error, setError] = useState('')
   const receiptId = useRef(0)
   const retry = useRef<{ signature: string; key: string } | null>(null)
-  const today = todayUtc()
-  const protectionWeeks = policy ? policy.lead_time_weeks + policy.review_interval_weeks : undefined
-  const liveAvailable = forecast?.as_of_date === today && isMonday(today)
-  const ready = !!forecast && !forecastIssue(forecast, protectionWeeks)
+  const liveAvailable = !!forecast && !forecast.eligibility.reason && !forecast.eligibility.live_reason
   const blocker = !policy ? 'Save a replenishment policy first.'
     : policyDirty ? 'Save or reset the policy edits to continue.'
-    : !ready ? 'Load an evaluated weekly forecast to continue.'
-    : mode === 'live' && !liveAvailable ? 'Live mode uses a forecast for today’s Monday review (UTC).'
-    : ''
+    : !forecast ? 'Load an evaluated weekly forecast to continue.'
+    : forecast.eligibility.reason ?? (mode === 'live' ? forecast.eligibility.live_reason : null)
 
   function changeReceipt(id: number, field: 'arrivalWeek' | 'quantity', value: string) {
     setReceipts((items) => items.map((item) => item.id === id ? { ...item, [field]: value } : item))

@@ -31,13 +31,12 @@ export const API_PATHS = {
     RECENT_SALES: '/dashboard/recent-sales',
   },
   FORECAST: {
-    ACCURACY: '/forecast/accuracy',
-    PREDICTIONS: '/forecast/predictions',
     GENERATE: '/forecast/generate',
     COVERAGE: '/forecast/coverage',
     PRODUCT_COVERAGE: (productId: number) => `/forecast/coverage/${productId}`,
   },
   DECISIONS: {
+    WEEKLY_FORECAST: '/decisions/weekly-forecast',
     POLICIES: '/decisions/policies',
     POLICY: (productId: number) => `/decisions/policies/${productId}`,
     GENERATE: '/decisions/generate',
