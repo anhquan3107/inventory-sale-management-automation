@@ -14,7 +14,7 @@ from schemas.inventory_exceptions import (
 )
 from services.recommendation_diagnostics import DIAGNOSTICS_RULES_VERSION
 from services.replenishment import snapshot_diagnostics
-from services.replenishment_forecast import validate_forecast_periods
+from services.replenishment_forecast import validate_forecast_periods, weekly_run_issue
 
 
 PRIORITY = {
@@ -101,8 +101,8 @@ def classify_exception(
                               review_status=recommendation.status if recommendation else None,
                               classification="insufficient_evidence", reasons=reasons,
                               data_basis="saved_recommendation_snapshot" if recommendation else "forecast_run")
-    if not run.as_of_date or run.as_of_date.weekday() != 0 or (run.settings or {}).get("version") != "baseline-v2":
-        item.reasons.append("This forecast run is unsupported for weekly recommendations.")
+    if issue := weekly_run_issue(run):
+        item.reasons.append(issue)
         return item
     status = (accuracy.details or {}).get("status") if accuracy else None
     if status != "evaluated":

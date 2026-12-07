@@ -10,7 +10,7 @@ from models.replenishment import InventoryRecommendation, RecommendationDecision
 from schemas.replenishment import DecisionAction
 from services.forecast_engine import resolve_run
 from services.recommendation_diagnostics import DIAGNOSTICS_RULES_VERSION, diagnose_recommendation
-from services.replenishment_forecast import forecast_eligibility_issue, live_forecast_issue, load_weekly_evidence
+from services.replenishment_forecast import forecast_eligibility_issue, live_forecast_issue, load_weekly_evidence, weekly_run_issue
 
 
 def calculate_replenishment(
@@ -221,10 +221,8 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
             raise ValueError("request_key already belongs to different inputs")
         return get_recommendation(db, existing.id)
     run = resolve_run(db, payload["run_id"])
-    if run.as_of_date is None or not run.settings or run.settings.get("version") not in {"baseline-v2", "forecast-v3"}:
-        raise ValueError("Generate a supported evaluated forecast first; legacy runs cannot drive recommendations")
-    if run.as_of_date.weekday() != 0:
-        raise ValueError("Weekly decisions require a Monday as_of_date; partial-week decisions are not supported")
+    if issue := weekly_run_issue(run):
+        raise ValueError(issue)
     policy = db.scalar(select(ReplenishmentPolicy).where(
         ReplenishmentPolicy.product_id == product.id).with_for_update())
     accuracy, forecasts = load_weekly_evidence(db, run.id, product.id)

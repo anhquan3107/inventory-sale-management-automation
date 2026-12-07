@@ -6,14 +6,23 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from services.forecast_features import FEATURE_NAMES, make_features, training_examples
 from services.forecast_evaluation import evaluate, predict
 from services.forecast_xgboost import MIN_HISTORY, forecast_weekly
 from test_forecast_dss import DatabaseFixture
-from services.forecast_engine import generate_forecast_run, list_forecast_accuracy
-from services.replenishment import generate_recommendation
+from services.forecast_engine import list_forecast_accuracy
+from database.dependencies import get_db
+from models.inventory import Inventory
+from models.user import User
+from routers.decisions import router as decisions_router
+from routers.forecast import router as forecast_router
+from utils.security.bearer import require_auth
 from utils.scripts.seed_demo_sales import seed_demo_sales
 
 
@@ -121,6 +130,23 @@ class XGBoostPersistenceTests(DatabaseFixture):
     def test_forced_xgboost_winner_refits_saves_and_drives_dss(self):
         seeded = seed_demo_sales(self.db, days=728)
         pid = seeded["product_ids"][0]
+        stock = self.db.scalar(select(Inventory).where(Inventory.product_id == pid))
+        stock_before = stock.quantity_on_hand
+        self.db.add(User(id=1, username="xgb-admin", email="xgb@example.invalid", password_hash="unused",
+                         role="admin", is_active=True))
+        self.db.commit()
+        app = FastAPI()
+        app.include_router(forecast_router)
+        app.include_router(decisions_router)
+        app.dependency_overrides[require_auth] = lambda: {"sub": "1", "role": "admin"}
+        def session():
+            try:
+                yield self.db
+            finally:
+                self.db.rollback()
+        app.dependency_overrides[get_db] = session
+        client = TestClient(app)
+        self.addCleanup(client.close)
         real_evaluate = evaluate
         def choose_xgb(rows, horizon, granularity):
             result = real_evaluate(rows, horizon, granularity)
@@ -130,15 +156,36 @@ class XGBoostPersistenceTests(DatabaseFixture):
             return result
         # Force only selection to exercise this path even when a baseline wins naturally.
         with patch("services.forecast_engine.evaluate", side_effect=choose_xgb):
-            run = generate_forecast_run(self.db, 1, 8, 6, [pid], date(2026, 11, 16))
+            response = client.post("/forecast/generate", json={"weekly_horizon": 8, "monthly_horizon": 6,
+                                   "product_ids": [pid], "as_of_date": "2026-11-16"})
+        self.assertEqual(response.status_code, 200, response.text)
+        run = response.json()
         result = list_forecast_accuracy(self.db, "weekly", run["run_id"])["items"][0]
         self.assertEqual(result["selected_model"], "xgboost")
         self.assertIn("xgboost", result["details"]["comparison"])
-        recommendation = generate_recommendation(self.db, {
+        forecast = client.get("/decisions/weekly-forecast", params={"product_id": pid, "run_id": run["run_id"]})
+        self.assertEqual(forecast.status_code, 200, forecast.text)
+        self.assertIsNone(forecast.json()["eligibility"]["reason"])
+        self.assertEqual(forecast.json()["accuracy"]["selected_model"], "xgboost")
+        response = client.post("/decisions/generate", json={
             "request_key": "xgb-dss", "run_id": run["run_id"], "product_id": pid,
-            "mode": "simulation", "simulated_on_hand": 5, "simulated_receipts": []}, 1)
+            "mode": "simulation", "simulated_on_hand": 5, "simulated_receipts": []})
+        self.assertEqual(response.status_code, 200, response.text)
+        recommendation = response.json()
         self.assertEqual(recommendation["snapshot"]["model"], "xgboost")
         self.assertEqual(len(recommendation["snapshot"]["forecast"]), 8)
+        response = client.get("/decisions/exceptions", params={"run_id": run["run_id"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"][0]["classification"], "shortage_within_lead_time")
+        path = f"/decisions/recommendations/{recommendation['id']}"
+        reviewed = client.patch(path, json={"action": "approved"})
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        self.assertEqual(reviewed.json()["status"], "approved")
+        saved = client.get(path).json()
+        self.assertEqual(saved["snapshot"], recommendation["snapshot"])
+        self.assertEqual(saved["decision"]["quantity"], recommendation["suggested_quantity"])
+        self.assertEqual(client.patch(path, json={"action": "approved"}).status_code, 409)
+        self.assertEqual(self.db.get(Inventory, stock.id).quantity_on_hand, stock_before)
 
 
 if __name__ == "__main__":

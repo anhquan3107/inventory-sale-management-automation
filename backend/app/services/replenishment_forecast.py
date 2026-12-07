@@ -9,6 +9,17 @@ from models.forecast_run import ForecastRun
 from models.replenishment import ReplenishmentPolicy
 
 
+SUPPORTED_FORECAST_VERSIONS = frozenset({"baseline-v2", "forecast-v3"})
+
+
+def weekly_run_issue(run: ForecastRun) -> str | None:
+    if run.as_of_date is None or (run.settings or {}).get("version") not in SUPPORTED_FORECAST_VERSIONS:
+        return "Generate a supported evaluated forecast first; legacy or unknown runs cannot drive recommendations"
+    if run.as_of_date.weekday() != 0:
+        return "Weekly decisions require a Monday review date"
+    return None
+
+
 FORECAST_STATUS_GUIDANCE = {
     "unknown_coverage": "Declare the dates with complete sales records and generate a new forecast.",
     "coverage_ends_before_cutoff": "Extend sales coverage through the Sunday before the review, or use an earlier Monday.",
@@ -45,10 +56,8 @@ def forecast_eligibility_issue(
     predictions: list[ForecastPrediction],
     policy: ReplenishmentPolicy | None,
 ) -> str | None:
-    if run.as_of_date is None or (run.settings or {}).get("version") != "baseline-v2":
-        return "Generate a baseline-v2 forecast first; legacy runs cannot drive recommendations"
-    if run.as_of_date.weekday() != 0:
-        return "Weekly decisions require a Monday review date"
+    if issue := weekly_run_issue(run):
+        return issue
     if policy is None:
         return "Configure a replenishment policy first"
     if accuracy is None:

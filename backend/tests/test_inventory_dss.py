@@ -39,8 +39,8 @@ def add_forecast(db, run, product_id, status="evaluated", weeks=3):
                                       period_end=period + timedelta(days=6), predicted_quantity=DEMAND))
 
 
-def add_run(db, run_id, product_ids=None, review_date=REVIEW_DATE):
-    settings = {"version": "baseline-v2"}
+def add_run(db, run_id, product_ids=None, review_date=REVIEW_DATE, version="baseline-v2"):
+    settings = {"version": version}
     if product_ids is not None:
         settings["product_ids"] = product_ids
     run = ForecastRun(run_id=run_id, as_of_date=review_date, weekly_horizon=3,
@@ -178,6 +178,60 @@ class ExceptionApiTests(DatabaseFixture):
         response = self.client.get("/decisions/exceptions", params={"run_id": run_id, **params})
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_supported_versions_generate_classify_and_review(self):
+        product_id = self.product().id
+        self.db.add(Inventory(product_id=product_id, quantity_on_hand=90))
+        self.db.commit()
+        put_policy(self.db, product_id, POLICY)
+        for version in ("baseline-v2", "forecast-v3"):
+            with self.subTest(version=version):
+                run = add_run(self.db, version, [product_id], version=version)
+                add_forecast(self.db, run, product_id)
+                self.db.commit()
+                forecast = self.client.get("/decisions/weekly-forecast", params={
+                    "run_id": version, "product_id": product_id,
+                })
+                self.assertEqual(forecast.status_code, 200, forecast.text)
+                self.assertIsNone(forecast.json()["eligibility"]["reason"])
+                self.assertEqual(self.exceptions(version)["items"][0]["classification"], "not_generated")
+                recommendation = self.generate(version, product_id, f"{version}-recommendation")
+                self.assertEqual(self.exceptions(version)["items"][0]["classification"], "shortage_within_lead_time")
+                path = f"/decisions/recommendations/{recommendation['id']}"
+                response = self.client.patch(path, json={"action": "approved"})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(self.exceptions(version)["items"][0]["review_status"], "approved")
+                self.assertEqual(self.client.get(path).json()["snapshot"], recommendation["snapshot"])
+        stock = self.db.scalar(select(Inventory).where(Inventory.product_id == product_id))
+        self.assertEqual(stock.quantity_on_hand, 90)
+
+    def test_unsupported_versions_and_review_dates_remain_blocked(self):
+        product_id = self.product().id
+        run = add_run(self.db, "unsupported-run", [product_id])
+        add_forecast(self.db, run, product_id)
+        self.db.commit()
+        put_policy(self.db, product_id, POLICY)
+        cases = [(None, REVIEW_DATE), ({}, REVIEW_DATE),
+                 ({"version": "baseline-v1"}, REVIEW_DATE),
+                 ({"version": "forecast-v99"}, REVIEW_DATE),
+                 ({"version": "forecast-v3"}, None),
+                 ({"version": "forecast-v3"}, REVIEW_DATE + timedelta(days=1))]
+        for settings, cutoff in cases:
+            with self.subTest(settings=settings, cutoff=cutoff):
+                run.settings, run.as_of_date = settings, cutoff
+                self.db.commit()
+                forecast = self.client.get("/decisions/weekly-forecast", params={
+                    "run_id": run.run_id, "product_id": product_id,
+                })
+                self.assertEqual(forecast.status_code, 200, forecast.text)
+                self.assertIsNotNone(forecast.json()["eligibility"]["reason"])
+                response = self.client.post("/decisions/generate", json=request_for(run.run_id, product_id))
+                self.assertEqual(response.status_code, 409, response.text)
+                item = self.exceptions(run.run_id)["items"][0]
+                self.assertEqual(item["classification"], "insufficient_evidence")
+                self.assertIsNone(item["suggested_quantity"])
+        self.assertEqual(self.db.scalar(select(func.count(InventoryRecommendation.id))), 0)
+        self.assertEqual(self.db.scalar(select(func.count(RecommendationDecision.id))), 0)
 
     def test_priority_snapshot_modes_latest_before_review_filter_and_totals(self):
         ids = self.products("urgent", "later", "planned", "excess", "clear", "no-data", "waiting", "short", "gap", "outside")
