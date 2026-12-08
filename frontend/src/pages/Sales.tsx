@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   Alert,
   Box,
@@ -47,12 +48,21 @@ const toErrorMessage = (error: unknown): string => {
 }
 
 const Sales = () => {
+  const [params] = useSearchParams()
+  const requestedOrder = params.get('orderId') ?? ''
+  const number = Number(requestedOrder)
+  const initialOrderId = Number.isSafeInteger(number) && number > 0 && /^[0-9]+$/.test(requestedOrder)
+    ? requestedOrder : ''
+  return <SalesPage key={initialOrderId} initialOrderId={initialOrderId} />
+}
+
+const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
   const [products, setProducts] = useState<ProductResponse[]>([])
   const [sales, setSales] = useState<SaleRead[]>([])
 
   const [loadingSales, setLoadingSales] = useState(false)
   const [creatingSale, setCreatingSale] = useState(false)
-  const [lookupLoading, setLookupLoading] = useState(false)
+  const [lookupLoading, setLookupLoading] = useState(Boolean(initialOrderId))
 
   const [errorMessage, setErrorMessage] = useState('')
   const [successMessage, setSuccessMessage] = useState('')
@@ -67,9 +77,34 @@ const Sales = () => {
   const [filterDateTo, setFilterDateTo] = useState('')
   const [filterChannel, setFilterChannel] = useState('')
   const [filterProductId, setFilterProductId] = useState('')
+  const [sortBy, setSortBy] = useState('added')
+  const sortedSales = useMemo(
+    () => sortBy === 'added' ? [...sales].sort((first, second) => second.id - first.id) : sales,
+    [sales, sortBy],
+  )
 
-  const [lookupOrderId, setLookupOrderId] = useState('')
+  const [lookupOrderId, setLookupOrderId] = useState(initialOrderId)
   const [lookupDetail, setLookupDetail] = useState<SaleDetailRead | null>(null)
+  const lookupResult = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!initialOrderId) return
+    let active = true
+    salesApi.getById(Number(initialOrderId)).then((detail) => {
+      if (active) setLookupDetail(detail)
+    }).catch((error) => {
+      if (active) setErrorMessage(toErrorMessage(error))
+    }).finally(() => {
+      if (active) setLookupLoading(false)
+    })
+    return () => { active = false }
+  }, [initialOrderId])
+
+  useEffect(() => {
+    if (initialOrderId && lookupDetail?.id === Number(initialOrderId)) {
+      lookupResult.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [initialOrderId, lookupDetail])
 
   const productById = useMemo(() => {
     const map = new Map<number, ProductResponse>()
@@ -444,6 +479,7 @@ const Sales = () => {
 
             {lookupDetail && (
               <Paper
+                ref={lookupResult}
                 elevation={0}
                 sx={{ p: 2, borderRadius: 2, backgroundColor: '#fafafa' }}
               >
@@ -519,7 +555,7 @@ const Sales = () => {
             </Typography>
 
             <Grid container spacing={1.5} sx={{ mb: 2 }}>
-              <Grid size={{ xs: 12, md: 2.5 }}>
+              <Grid size={{ xs: 12, md: 2 }}>
                 <TextField
                   label='Date From'
                   type='date'
@@ -531,7 +567,7 @@ const Sales = () => {
                 />
               </Grid>
 
-              <Grid size={{ xs: 12, md: 2.5 }}>
+              <Grid size={{ xs: 12, md: 2 }}>
                 <TextField
                   label='Date To'
                   type='date'
@@ -543,7 +579,7 @@ const Sales = () => {
                 />
               </Grid>
 
-              <Grid size={{ xs: 12, md: 3 }}>
+              <Grid size={{ xs: 12, md: 2 }}>
                 <TextField
                   label='Sales Channel'
                   value={filterChannel}
@@ -568,6 +604,14 @@ const Sales = () => {
                       {product.name}
                     </MenuItem>
                   ))}
+                </TextField>
+              </Grid>
+
+              <Grid size={{ xs: 12, md: 2 }}>
+                <TextField select label='Sort by' value={sortBy} fullWidth size='small'
+                  onChange={(event) => setSortBy(event.target.value)}>
+                  <MenuItem value='added'>Recently added</MenuItem>
+                  <MenuItem value='date'>Newest sale date</MenuItem>
                 </TextField>
               </Grid>
 
@@ -616,7 +660,7 @@ const Sales = () => {
                         </TableCell>
                       </TableRow>
                     ) : (
-                      sales.map((sale) => (
+                      sortedSales.map((sale) => (
                         <TableRow key={sale.id} hover>
                           <TableCell>{sale.id}</TableCell>
                           <TableCell>

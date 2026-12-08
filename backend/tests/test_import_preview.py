@@ -21,6 +21,7 @@ from database.base import Base
 from database.dependencies import get_db
 from models.sales_import import ImportBatch, ImportInvoice, ImportRow
 from routers.sales_import import router
+from routers.sales_read import router as sales_read_router
 from utils.security.bearer import require_auth
 
 
@@ -61,6 +62,7 @@ class ImportPreviewTests(unittest.TestCase):
         self.actor = {"sub": "1", "role": "admin"}
         self.app = FastAPI()
         self.app.include_router(router)
+        self.app.include_router(sales_read_router)
         self.app.dependency_overrides[get_db] = test_db
         self.app.dependency_overrides[require_auth] = lambda: self.actor
         self.client = TestClient(self.app)
@@ -288,12 +290,32 @@ class ImportPreviewTests(unittest.TestCase):
             self.assertEqual(db.scalar(select(func.count()).select_from(models.ForecastCoverage)), 0)
 
     def test_overlapping_exports_and_changed_invoice(self):
-        self.assertEqual(self.commit_batch(self.upload().json()["id"]).status_code, 200)
+        original_id = self.upload().json()["id"]
+        preview_rows = self.client.get(f"/imports/{original_id}/rows").json()["items"]
+        self.assertEqual([row["sales_order_id"] for row in preview_rows], [None, None])
+        self.assertEqual(self.commit_batch(original_id).status_code, 200)
+        original_rows = self.client.get(f"/imports/{original_id}/rows").json()["items"]
+        order_id = original_rows[0]["sales_order_id"]
+        self.assertIsInstance(order_id, int)
+        self.assertEqual(original_rows[1]["sales_order_id"], order_id)
+        sales = self.client.get("/sales")
+        self.assertEqual(sales.status_code, 200, sales.text)
+        self.assertIn(order_id, [order["id"] for order in sales.json()])
+        detail = self.client.get(f"/sales/{order_id}")
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertEqual(detail.json()["id"], order_id)
+        self.assertEqual(len(detail.json()["items"]), 2)
+        with Session(self.engine) as db:
+            self.assertEqual(db.get(ImportInvoice, ("business-sales", "0001")).sales_order_id, order_id)
         header, coffee, tea = CSV.splitlines(keepends=True)
         second = b"0002,COF,1,1.00,2020-11-18T11:00:00Z,OFFLINE\n"
         preview = self.upload(header + tea + second + coffee).json()
         self.assertEqual(preview["report"]["invoice_breakdown"], {"new": 1, "duplicate": 1, "conflicting": 0})
         summary = self.commit_batch(preview["id"]).json()["commit_summary"]
+        rows = self.client.get(f"/imports/{preview['id']}/rows?limit=2").json()["items"]
+        self.assertEqual(rows[0]["sales_order_id"], order_id)
+        self.assertIsInstance(rows[1]["sales_order_id"], int)
+        self.assertNotEqual(rows[1]["sales_order_id"], order_id)
         self.assertEqual(summary, {
             "imported_invoices": 1, "duplicate_invoices": 1, "imported_items": 1, "imported_total": "1.00",
         })

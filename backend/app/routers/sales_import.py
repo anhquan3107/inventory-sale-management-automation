@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from database.dependencies import get_db
-from models.sales_import import ImportBatch, ImportRow
+from models.sales_import import ImportBatch, ImportInvoice, ImportRow
 from schemas.sales_import import ImportCommitRequest, ImportPreview, ImportPreviewPage, ImportRowPage, ImportSources
 from services.import_validation import FIELDS, MAX_BYTES, MAX_HEADER
 from services.sales_import import ImportCommitError, commit_preview, stage_preview, visible_imports
@@ -129,8 +129,25 @@ def rows(
     current_user: dict = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    _visible_batch(db, batch_id)
+    batch = _visible_batch(db, batch_id)
     items = db.scalars(select(ImportRow).where(
         ImportRow.batch_id == str(batch_id),
     ).order_by(ImportRow.row_number).offset(offset).limit(limit + 1)).all()
-    return {"items": items[:limit], "next_offset": offset + limit if len(items) > limit else None}
+    page = items[:limit]
+    invoices = {row.normalized["invoice_no"] for row in page if row.normalized}
+    order_ids = {}
+    if batch.status == "committed" and invoices:
+        order_ids = dict(db.execute(select(ImportInvoice.invoice_no, ImportInvoice.sales_order_id).where(
+            ImportInvoice.source_system == batch.source_system,
+            ImportInvoice.invoice_no.in_(invoices),
+        )).tuples().all())
+    return {
+        "items": [
+            {
+                "row_number": row.row_number, "normalized": row.normalized, "issues": row.issues,
+                "sales_order_id": order_ids.get(row.normalized["invoice_no"]) if row.normalized else None,
+            }
+            for row in page
+        ],
+        "next_offset": offset + limit if len(items) > limit else None,
+    }

@@ -109,6 +109,7 @@ class ImportPreviewRow(BaseModel):
     row_number: int
     normalized: dict | None
     issues: list[ImportIssue]
+    sales_order_id: int | None = None
 
 
 class ImportSources(BaseModel):

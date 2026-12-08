@@ -22,6 +22,7 @@ export interface ImportRow {
   row_number: number
   normalized: ImportLine | null
   issues: ImportIssue[]
+  sales_order_id: number | null
 }
 
 export interface CoverageConfirmation {

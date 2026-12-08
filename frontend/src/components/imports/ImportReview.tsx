@@ -45,7 +45,7 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
       if (!controller.signal.aborted) setRowError(importError(err).message)
     })
     return () => controller.abort()
-  }, [batch.id, offset, rowRefresh])
+  }, [batch.id, batch.status, offset, rowRefresh])
 
   function changePage(next: number) {
     setRows(null)
@@ -184,10 +184,11 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
               <TableHead><TableRow>
                 {['Row', 'Invoice', 'SKU', 'Quantity', 'Unit price', 'Order time (UTC)', 'Channel', 'Issues'].map((label) =>
                   <TableCell key={label}>{label}</TableCell>)}
+                {batch.status === 'committed' && <TableCell>Sales Order ID</TableCell>}
                 {editable && <TableCell>Coverage</TableCell>}
               </TableRow></TableHead>
               <TableBody>
-                {rows.items.map(({ row_number, normalized: line, issues }) => (
+                {rows.items.map(({ row_number, normalized: line, issues, sales_order_id }) => (
                   <TableRow key={row_number}>
                     <TableCell>{row_number}</TableCell>
                     <TableCell>{line?.invoice_no ?? '—'}</TableCell>
@@ -202,6 +203,13 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
                       </Typography>)}
                       {issues.length === 0 && '—'}
                     </TableCell>
+                    {batch.status === 'committed' && <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                      {sales_order_id == null ? '—' : (
+                        <Button component={Link} to={`/sales?orderId=${sales_order_id}`} size='small'>
+                          #{sales_order_id}
+                        </Button>
+                      )}
+                    </TableCell>}
                     {editable && <TableCell>{line && <Button size='small'
                       aria-label={`Add coverage for ${line.sku}`}
                       disabled={disabled || drafts.length >= 200 || drafts.some((draft) => draft.product_id === line.product_id)}
