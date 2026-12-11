@@ -27,8 +27,8 @@ const navItems = [
   { label: 'Sales', path: '/sales', icon: <SalesIcon /> },
   { label: 'Products', path: '/products', icon: <CategoryIcon /> },
   { label: 'Inventory', path: '/inventory', icon: <InventoryIcon /> },
-  { label: 'Decisions', path: '/decisions', icon: <FactCheckOutlined />, adminOnly: true },
-  { label: 'Replenishment', path: '/replenishment', icon: <EventRepeatOutlined />, adminOnly: true },
+  { label: 'Decision inbox', path: '/decisions', icon: <FactCheckOutlined />, adminOnly: true },
+  { label: 'Replenishment planning', path: '/replenishment', icon: <EventRepeatOutlined />, adminOnly: true },
 ]
 
 interface Props {

@@ -205,6 +205,43 @@ class ExceptionApiTests(DatabaseFixture):
         stock = self.db.scalar(select(Inventory).where(Inventory.product_id == product_id))
         self.assertEqual(stock.quantity_on_hand, 90)
 
+    def test_manager_inbox_filters_priority_pagination_and_access(self):
+        ids = self.products("Coffee", "Tea")
+        run = add_run(self.db, "inbox-run", list(ids.values()), version="forecast-v3")
+        for product_id in ids.values():
+            add_forecast(self.db, run, product_id)
+        self.db.commit()
+        for product_id in ids.values():
+            put_policy(self.db, product_id, POLICY)
+        urgent = self.generate(run.run_id, ids["Coffee"], "inbox-urgent", 0)
+        clear = self.generate(run.run_id, ids["Tea"], "inbox-clear", 300)
+        # A live fixture must never be mixed with simulation recommendations.
+        self.db.add(InventoryRecommendation(run_ref_id=run.id, product_id=ids["Tea"], request_key="inbox-live",
+                    snapshot={**clear["snapshot"], "mode": "live"}, suggested_quantity=0,
+                    action="no_action", status="pending", created_by_user_id=1))
+        self.db.commit()
+        response = self.client.get("/decisions/inbox")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["total"], 1)
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "status": "pending", "limit": 1})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["total"], 2)
+        self.assertEqual(response.json()["items"][0]["id"], urgent["id"])
+        self.assertEqual(response.json()["items"][0]["product_name"], "Coffee")
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "offset": 1, "limit": 1})
+        self.assertEqual(response.json()["items"][0]["id"], clear["id"])
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "search": "COFF"})
+        self.assertEqual(response.json()["total"], 1)
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "search": "%"})
+        self.assertEqual(response.json()["total"], 0)
+        self.client.patch(f"/decisions/recommendations/{urgent['id']}", json={"action": "approved"})
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "status": "approved"})
+        self.assertEqual(response.json()["total"], 1)
+        self.assertEqual(response.json()["items"][0]["status"], "approved")
+        self.assertEqual(self.client.get("/decisions/inbox", params={"mode": "invalid"}).status_code, 422)
+        self.claims["role"] = "staff"
+        self.assertEqual(self.client.get("/decisions/inbox").status_code, 403)
+
     def test_unsupported_versions_and_review_dates_remain_blocked(self):
         product_id = self.product().id
         run = add_run(self.db, "unsupported-run", [product_id])

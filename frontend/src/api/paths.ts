@@ -36,6 +36,7 @@ export const API_PATHS = {
     PRODUCT_COVERAGE: (productId: number) => `/forecast/coverage/${productId}`,
   },
   DECISIONS: {
+    INBOX: '/decisions/inbox',
     WEEKLY_FORECAST: '/decisions/weekly-forecast',
     POLICIES: '/decisions/policies',
     POLICY: (productId: number) => `/decisions/policies/${productId}`,

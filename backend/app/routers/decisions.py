@@ -12,6 +12,7 @@ from services.inventory_exceptions import list_exceptions
 from services.replenishment import (
     generate_recommendation, get_recommendation, get_weekly_forecast, list_recommendations,
     policy_dict, put_policy, review_recommendation,
+    recommendation_inbox,
 )
 from utils.security.bearer import require_admin
 
@@ -109,6 +110,19 @@ def recommendation(
     if result is None:
         raise HTTPException(status_code=404, detail="Recommendation not found")
     return result
+
+
+@router.get("/inbox")
+def inbox(
+    mode: ExceptionMode = Query(default="live"),
+    status: ReviewStatus | None = Query(default=None),
+    search: str = Query(default="", max_length=200),
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
+    return recommendation_inbox(db, mode, status, search, limit, offset)
 
 
 @router.patch("/recommendations/{recommendation_id}")

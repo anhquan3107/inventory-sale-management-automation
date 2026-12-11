@@ -14,6 +14,11 @@ import type {
 const { DECISIONS } = API_PATHS
 
 export const decisionApi = {
+  async inbox(params: { mode: 'live' | 'simulation'; status?: string; search: string; limit: number; offset: number }, signal: AbortSignal) {
+    return (await axios.get<{ items: (Recommendation & { product_name: string; product_sku: string })[]; total: number }>(
+      DECISIONS.INBOX, { params, signal },
+    )).data
+  },
   async weeklyForecast(productId: number, runId?: string) {
     return (await axios.get<WeeklyForecast>(DECISIONS.WEEKLY_FORECAST, {
       params: { product_id: productId, run_id: runId },

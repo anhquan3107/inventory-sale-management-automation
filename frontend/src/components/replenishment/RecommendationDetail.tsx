@@ -125,7 +125,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
         maxWidth='sm'
         aria-labelledby='recommendation-title'
       >
-        <DialogTitle id='recommendation-title'>Recommendation #{recommendation.id}</DialogTitle>
+        <DialogTitle id='recommendation-title'>Review recommendation</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
             <Typography variant='body1' sx={{ overflowWrap: 'anywhere' }}>{productLabel}</Typography>
@@ -162,8 +162,6 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     ['Safety stock', `${formatQuantity(policy.safety_stock)} units`],
     ['Minimum order / pack size', `${formatQuantity(policy.minimum_order_quantity)} / ${formatQuantity(policy.pack_size)} units`],
     ['Demand model', snapshot.model ? modelLabel(snapshot.model) : 'Unavailable'],
-    ['Dataset', snapshot.dataset_version ?? 'Unavailable'],
-    ['Forecast run', snapshot.request.run_id],
   ]
 
   return (
@@ -174,13 +172,13 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
       maxWidth='md'
       aria-labelledby='recommendation-title'
     >
-      <DialogTitle id='recommendation-title'>Recommendation #{recommendation.id}</DialogTitle>
+      <DialogTitle id='recommendation-title'>Review recommendation</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2}>
           <Box>
             <Typography variant='h6' component='h2' sx={{ overflowWrap: 'anywhere' }}>{productLabel}</Typography>
             <Typography variant='body2' color='text.secondary'>
-              {snapshot.mode === 'live' ? 'Live inventory' : 'Simulation'} · {formatDay(snapshot.decision_date)} · Policy v{policy.version}
+              {snapshot.mode === 'live' ? 'Operational assessment' : 'Simulation'} · {formatDay(snapshot.decision_date)}
             </Typography>
           </Box>
 

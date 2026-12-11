@@ -1,7 +1,7 @@
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_CEILING
 
-from sqlalchemy import select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from models.inventory import Inventory
@@ -207,6 +207,29 @@ def get_recommendation(db: Session, recommendation_id: int) -> dict | None:
     query = recommendation_query().where(InventoryRecommendation.id == recommendation_id)
     row = db.execute(query).one_or_none()
     return serialize_recommendation(*row) if row is not None else None
+
+
+def recommendation_inbox(db: Session, mode: str, status: str | None, search: str, limit: int, offset: int) -> dict:
+    row = InventoryRecommendation
+    saved_mode = func.coalesce(row.snapshot["mode"].as_string(), row.snapshot["request"]["mode"].as_string())
+    query = recommendation_query().where(saved_mode == mode)
+    if status:
+        query = query.where(row.status == status)
+    if search.strip():
+        query = query.where(or_(Product.name.icontains(search.strip(), autoescape=True),
+                                Product.sku.icontains(search.strip(), autoescape=True)))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    urgent = row.snapshot["diagnostics"]["shortage_during_lead_time"].as_boolean()
+    risk = row.snapshot["result"]["stockout_risk"].as_boolean()
+    query = query.order_by(case((row.status == "pending", 0), else_=1),
+                           case((urgent.is_(True), 0), (risk.is_(True), 1), else_=2),
+                           row.created_at.desc(), row.id.desc()).limit(limit).offset(offset)
+    items = []
+    for recommendation, decision, product, policy, stock in db.execute(query):
+        items.append({**serialize_recommendation(recommendation, decision, product, policy, stock),
+                      "product_name": product.name if product else "Unavailable product",
+                      "product_sku": product.sku if product else ""})
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
 def generate_recommendation(db: Session, payload: dict, user_id: int):

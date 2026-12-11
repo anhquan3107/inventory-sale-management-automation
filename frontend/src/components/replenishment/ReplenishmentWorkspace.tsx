@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Alert, Autocomplete, Box, Button, Chip, CircularProgress, Grid, Paper, Stack,
   TextField, ThemeProvider, Typography, createFilterOptions, createTheme,
@@ -13,7 +14,7 @@ import type { Recommendation, ReplenishmentPolicy, SalesCoverage, WeeklyForecast
 import PolicyForm from './PolicyForm'
 import ScenarioForm from './ScenarioForm'
 import RecommendationHistory from './RecommendationHistory'
-import RecommendationDetail from './RecommendationDetail'
+import { formatQuantity } from '../../utils/format'
 
 const workspaceTheme = createTheme(theme, {
   palette: {
@@ -58,18 +59,11 @@ interface ForecastPanelProps {
   onForecast: (forecast: WeeklyForecast | null) => void
 }
 
-interface ExceptionQueueProps {
-  lastGenerated?: Recommendation
-  reviewedCount: number
-  onOpen: (recommendation: Recommendation) => void
-}
-
 interface WorkspaceProps {
   title: string
   description: string
   loadCoverage?: () => Promise<SalesCoverage[]>
   renderForecast: (props: ForecastPanelProps) => ReactNode
-  renderExceptionQueue?: (props: ExceptionQueueProps) => ReactNode
 }
 
 interface PlanningProps extends PlanningData {
@@ -203,14 +197,12 @@ function Planning({
 }
 
 function Workspace({
-  title, description, loadCoverage, renderForecast, renderExceptionQueue,
+  title, description, loadCoverage, renderForecast,
 }: WorkspaceProps) {
   const [data, setData] = useState<PlanningData | null>(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const [detail, setDetail] = useState<Recommendation | null>(null)
   const [lastGenerated, setLastGenerated] = useState<Recommendation>()
-  const [reviewed, setReviewed] = useState<Record<number, Recommendation>>({})
 
   useEffect(() => {
     let ignore = false
@@ -226,7 +218,7 @@ function Workspace({
 
   const products = data?.products ?? []
   const activeProducts = products.filter((product) => product.is_active).sort((a, b) => a.name.localeCompare(b.name))
-  const detailProduct = products.find((item) => item.id === detail?.product_id)
+  const submittedProduct = products.find((item) => item.id === lastGenerated?.product_id)
 
   function savePolicy(policy: ReplenishmentPolicy) {
     setData((current) => current && ({
@@ -275,11 +267,6 @@ function Workspace({
       </Paper>
 
       <Grid container spacing={3}>
-        {renderExceptionQueue && (
-          <Grid size={12}>
-            {renderExceptionQueue({ lastGenerated, reviewedCount: Object.keys(reviewed).length, onOpen: setDetail })}
-          </Grid>
-        )}
         {error ? (
           <Grid size={12}>
             <Alert
@@ -325,37 +312,37 @@ function Workspace({
             coverage={data.coverage}
             onSavePolicy={savePolicy}
             onSaveCoverage={saveCoverage}
-            onGenerate={(result) => {
-              setDetail(result)
-              setLastGenerated(result)
-            }}
+            onGenerate={setLastGenerated}
           />
+        )}
+
+        {lastGenerated && (
+          <Grid size={12}>
+            <Alert severity='success' role='status' action={
+              <Button component={Link} to={`/decisions?mode=${lastGenerated.snapshot.mode}`} color='inherit'>
+                Open decision inbox
+              </Button>
+            }>
+              <Typography variant='body2' fontWeight={600}>
+                {lastGenerated.status === 'pending' ? 'Submitted for review' : 'Recommendation already reviewed'}
+              </Typography>
+              <Typography variant='body2'>
+                {submittedProduct?.name ?? 'Product'} · {formatQuantity(lastGenerated.suggested_quantity)} units
+                {' · '}{lastGenerated.snapshot.mode === 'simulation' ? 'Simulation' : 'Operational'}
+                {' · '}{lastGenerated.status === 'pending' ? 'Awaiting manager decision' : lastGenerated.status}
+              </Typography>
+            </Alert>
+          </Grid>
         )}
 
         <Grid size={12}>
           <RecommendationHistory
             key={lastGenerated?.id}
             products={products}
-            reviewed={reviewed}
-            onOpen={setDetail}
           />
         </Grid>
       </Grid>
 
-      {detail && (
-        <RecommendationDetail
-          key={detail.id}
-          recommendation={detail}
-          productLabel={detailProduct ? `${detailProduct.name} · ${detailProduct.sku}` : `Product #${detail.product_id}`}
-          onUpdate={(result) => {
-            setDetail(result)
-            if (result.status !== 'pending') {
-              setReviewed((current) => ({ ...current, [result.id]: result }))
-            }
-          }}
-          onClose={() => setDetail(null)}
-        />
-      )}
     </Box>
   )
 }
