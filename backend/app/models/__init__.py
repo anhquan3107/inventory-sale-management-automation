@@ -9,3 +9,4 @@ from .forecast_prediction import ForecastPrediction
 from .forecast_accuracy import ForecastAccuracy
 from .forecast_evidence import ForecastCoverage, ForecastBacktestPoint
 from .replenishment import ReplenishmentPolicy, InventoryRecommendation, RecommendationDecision
+from .sales_import import ImportBatch, ImportInvoice, ImportRow

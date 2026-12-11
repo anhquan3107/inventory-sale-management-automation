@@ -17,6 +17,7 @@ import {
   Inventory as InventoryIcon,
   EventRepeatOutlined,
   FactCheckOutlined,
+  FileUpload as ImportsIcon,
 } from '@mui/icons-material'
 import { Link, useLocation } from 'react-router-dom'
 import { useTheme } from '@mui/material/styles'
@@ -27,6 +28,7 @@ const navItems = [
   { label: 'Sales', path: '/sales', icon: <SalesIcon /> },
   { label: 'Products', path: '/products', icon: <CategoryIcon /> },
   { label: 'Inventory', path: '/inventory', icon: <InventoryIcon /> },
+  { label: 'Imports', path: '/imports', icon: <ImportsIcon />, adminOnly: true },
   { label: 'Decision inbox', path: '/decisions', icon: <FactCheckOutlined />, adminOnly: true },
   { label: 'Replenishment planning', path: '/replenishment', icon: <EventRepeatOutlined />, adminOnly: true },
 ]

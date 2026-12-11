@@ -1,0 +1,127 @@
+import { useEffect, useState } from 'react'
+import {
+  Alert, Button, Chip, Paper, Stack, Table, TableBody, TableCell, TableContainer,
+  TableHead, TableRow, Typography,
+} from '@mui/material'
+import { importError, importsApi } from '../api/imports'
+import { ImportUpload } from '../components/imports/ImportUpload'
+import { ImportReview } from '../components/imports/ImportReview'
+import { importPanel } from '../components/imports/importPanel'
+import { useAuth } from '../hooks/use-auth'
+import type { ImportBatch, ImportCommitRequest, ImportPage } from '../types/imports'
+
+const historyPageSize = 15
+
+export default function Imports() {
+  const { user } = useAuth()
+  if (user?.role !== 'admin') return <Alert severity='error'>An administrator account is required.</Alert>
+  return <ImportsWorkspace key={user.id} />
+}
+
+function ImportsWorkspace() {
+  const [batch, setBatch] = useState<ImportBatch | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [opening, setOpening] = useState(false)
+  const [detailError, setDetailError] = useState('')
+  const [history, setHistory] = useState<ImportPage<ImportBatch> | null>(null)
+  const [historyError, setHistoryError] = useState('')
+  const [offset, setOffset] = useState(0)
+  const [refresh, setRefresh] = useState(0)
+  const [retries, setRetries] = useState<Record<string, ImportCommitRequest | null>>({})
+
+  useEffect(() => {
+    const controller = new AbortController()
+    importsApi.list(offset, historyPageSize, controller.signal).then((page) => {
+      if (controller.signal.aborted) return
+      setHistory(page)
+      setHistoryError('')
+    }).catch((err) => {
+      if (!controller.signal.aborted) setHistoryError(importError(err).message)
+    })
+    return () => controller.abort()
+  }, [offset, refresh])
+
+  function showResult(result: ImportBatch) {
+    setBatch(result)
+    setOffset(0)
+    setDetailError('')
+    setRefresh((value) => value + 1)
+  }
+
+  function changeHistoryPage(next: number) {
+    setHistory(null)
+    setHistoryError('')
+    setOffset(next)
+  }
+
+  async function openBatch(id: string) {
+    if (id === batch?.id || busy || opening) return
+    setOpening(true)
+    setDetailError('')
+    try {
+      setBatch(await importsApi.detail(id))
+    } catch (err) {
+      setDetailError(importError(err).message)
+    } finally {
+      setOpening(false)
+    }
+  }
+
+  return (
+    <Stack spacing={3}>
+      <Paper elevation={0} sx={{ ...importPanel, background: 'linear-gradient(180deg, #ffffff 0%, #fbfbfb 100%)' }}>
+        <Typography variant='h5' sx={{ mb: 0.5 }}>Historical Sales Imports</Typography>
+        <Typography variant='body2' color='text.secondary'>
+          Upload sales from a known source and review the invoices before committing them.
+        </Typography>
+      </Paper>
+      <ImportUpload disabled={busy || opening} onBusy={setBusy} onPreview={showResult}
+        onDraftChange={() => { setBatch(null); setDetailError('') }} />
+      {batch && <ImportReview key={batch.id} batch={batch} disabled={busy || opening}
+        retry={retries[batch.id] ?? null}
+        onRetry={(request) => setRetries((current) => ({ ...current, [batch.id]: request }))}
+        onBusy={setBusy} onCommitted={showResult} />}
+      <Paper elevation={0} sx={importPanel}>
+        <Stack spacing={2}>
+          <Typography variant='h6' sx={{ fontWeight: 700 }}>Import History</Typography>
+          {historyError && <Alert severity='error' action={<Button size='small' color='inherit'
+            onClick={() => setRefresh((value) => value + 1)}>Retry</Button>}>{historyError}</Alert>}
+          {detailError && <Alert severity='error'>{detailError}</Alert>}
+          {!history && !historyError && <Typography variant='body2' role='status'>Loading history…</Typography>}
+          {history?.items.length === 0 && <Typography variant='body2'>No imports on this page.</Typography>}
+          {history && history.items.length > 0 && (
+            <TableContainer sx={{ maxWidth: '100%' }} tabIndex={0} aria-label='Scrollable import history'>
+              <Table size='small' aria-label='Import history'>
+                <TableHead><TableRow>
+                  <TableCell>Uploaded</TableCell><TableCell>File</TableCell><TableCell>Source</TableCell>
+                  <TableCell>Status</TableCell><TableCell>Rows</TableCell><TableCell>Details</TableCell>
+                </TableRow></TableHead>
+                <TableBody>
+                  {history.items.map((entry) => (
+                    <TableRow key={entry.id} selected={entry.id === batch?.id}>
+                      <TableCell>{new Date(entry.created_at).toLocaleString()}</TableCell>
+                      <TableCell sx={{ overflowWrap: 'anywhere' }}>{entry.file_name ?? 'CSV upload'}</TableCell>
+                      <TableCell>{entry.source_system}</TableCell>
+                      <TableCell><Chip size='small' label={entry.status} /></TableCell>
+                      <TableCell>{entry.report.row_count}</TableCell>
+                      <TableCell><Button size='small' onClick={() => openBatch(entry.id)}
+                        disabled={busy || opening || entry.id === batch?.id}>
+                        {entry.id === batch?.id ? 'Open' : 'View'}
+                      </Button></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          )}
+          {(offset > 0 || history?.next_offset != null) && <Stack direction='row' spacing={1} alignItems='center'>
+            <Button size='small' disabled={offset === 0 || busy || opening} onClick={() => changeHistoryPage(offset - historyPageSize)}>Previous</Button>
+            <Typography variant='body2'>Page {Math.floor(offset / historyPageSize) + 1}</Typography>
+            <Button size='small' disabled={history?.next_offset == null || busy || opening}
+              onClick={() => { if (history?.next_offset != null) changeHistoryPage(history.next_offset) }}>Next</Button>
+          </Stack>}
+        </Stack>
+      </Paper>
+    </Stack>
+  )
+}
