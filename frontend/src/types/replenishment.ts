@@ -160,6 +160,8 @@ export interface Recommendation {
     decision_date: string
     mode: RecommendationMode
     forecast: { period_start: string; quantity: string }[]
+    receipts?: SimulatedReceipt[]
+    incoming_orders?: { purchase_order_id: number; quantity: number; expected_on: string }[]
     diagnostics?: RecommendationDiagnostics
     model: string
     dataset_version: string | null

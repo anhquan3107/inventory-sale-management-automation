@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Grid, MenuItem,
   Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography,
@@ -81,6 +82,9 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
       </Stack>
       <Typography variant='body2' color='text.secondary'>Recorded by user #{decision.user_id}</Typography>
       {decision.reason && <Typography sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{decision.reason}</Typography>}
+      {snapshot.mode === 'live' && status !== 'rejected' && decision.quantity > 0 && (
+        <Button component={Link} to='/purchasing?tab=approved' sx={{ alignSelf: 'flex-start' }}>Open purchasing</Button>
+      )}
     </Stack>
   )
 
@@ -143,7 +147,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     )
   }
 
-  const receipts = Array.isArray(snapshot.request.simulated_receipts) ? snapshot.request.simulated_receipts : []
+  const receipts = snapshot.receipts ?? (Array.isArray(snapshot.request.simulated_receipts) ? snapshot.request.simulated_receipts : [])
   let receiptTotal = 0
   const receiptsByWeek = new Map<number, number>()
   for (const { arrival_week, quantity } of receipts) {
@@ -207,6 +211,12 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
               </Grid>
             </Grid>
           </Paper>
+
+          {snapshot.mode === 'live' && !!snapshot.incoming_orders?.length && (
+            <Alert severity='info'>Incoming supply: {snapshot.incoming_orders.map((order) =>
+              `PO-${String(order.purchase_order_id).padStart(6, '0')}: ${formatQuantity(order.quantity)} units, expected ${formatDay(order.expected_on)}`
+            ).join('; ')}. Delivery dates are grouped into weekly buckets; overdue supply is assumed in week 1.</Alert>
+          )}
 
           <Box component='section' aria-labelledby='projection-heading'>
             <Stack
@@ -343,7 +353,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
                 onSubmit={review}
               >
                 <Typography variant='body2' color='text.secondary'>
-                  This records an advisory decision. Purchase orders and inventory updates are handled separately.
+                  This records a decision. Operational approvals can become purchase-order drafts; stock changes only when goods are received.
                 </Typography>
                 <Grid container spacing={1.5}>
                   <Grid size={{ xs: 12, sm: 6 }}>

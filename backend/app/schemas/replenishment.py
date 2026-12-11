@@ -63,16 +63,14 @@ class RecommendationRequest(BaseModel):
     mode: Literal["simulation", "live"] = "simulation"
     simulated_on_hand: int | None = Field(default=None, ge=0)
     simulated_receipts: list[SimulatedReceipt] = Field(default_factory=list, max_length=100)
-    confirms_no_incoming_orders: bool = False
+    confirms_no_incoming_orders: bool = False  # Accepted for older clients; incoming orders are now read from purchasing.
 
     @model_validator(mode="after")
     def check_mode(self):
         if self.mode == "simulation" and self.simulated_on_hand is None:
             raise ValueError("Simulation requires an explicit simulated_on_hand")
         if self.mode == "live" and (self.simulated_on_hand is not None or self.simulated_receipts):
-            raise ValueError("Live MVP uses database on-hand only; incoming supply is not yet integrated")
-        if self.mode == "live" and not self.confirms_no_incoming_orders:
-            raise ValueError("Live mode requires explicit confirmation that no incoming supplier orders exist")
+            raise ValueError("Live mode reads stock and incoming orders from the database; simulated inputs are not allowed")
         return self
 
 

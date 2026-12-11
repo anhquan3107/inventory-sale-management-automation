@@ -9,6 +9,7 @@ from models.product import Product
 from models.replenishment import InventoryRecommendation, RecommendationDecision, ReplenishmentPolicy
 from schemas.replenishment import DecisionAction
 from services.forecast_engine import resolve_run
+from services.incoming_supply import incoming_orders, weekly_receipts
 from services.recommendation_diagnostics import DIAGNOSTICS_RULES_VERSION, diagnose_recommendation
 from services.replenishment_forecast import forecast_eligibility_issue, live_forecast_issue, load_weekly_evidence, weekly_run_issue
 
@@ -93,8 +94,8 @@ def snapshot_diagnostics(snapshot: dict | None) -> dict:
             raise ValueError("Invalid snapshot demand")
         if policy["lead_time_weeks"] < 1 or policy["review_interval_weeks"] < 1:
             raise ValueError("Invalid snapshot policy")
-        result = calculate_replenishment(quantities, snapshot["on_hand"],
-                                         snapshot["request"]["simulated_receipts"], policy)
+        receipts = snapshot.get("receipts", snapshot["request"]["simulated_receipts"])
+        result = calculate_replenishment(quantities, snapshot["on_hand"], receipts, policy)
         return diagnose_recommendation(result, periods, policy["lead_time_weeks"])
     except (KeyError, TypeError, ValueError, ArithmeticError):
         return unsupported
@@ -147,6 +148,7 @@ def review_options(
     product: Product | None,
     policy: ReplenishmentPolicy | None,
     stock: Inventory | None,
+    supply: list[dict] | None = None,
 ) -> tuple[list[DecisionAction], str | None]:
     if row.status != "pending":
         return [], None
@@ -162,19 +164,21 @@ def review_options(
     if mode == "live" and (
         row.snapshot.get("decision_date") != date.today().isoformat() or stock is None
         or stock.quantity_on_hand != row.snapshot.get("on_hand")
+        or row.snapshot.get("incoming_orders", []) != (supply or [])
     ):
-        return ["rejected"], "Inventory snapshot is stale; generate a new recommendation"
+        return ["rejected"], "Inventory or incoming supply snapshot is stale; generate a new recommendation"
     if not order_quantity_allowed(row.suggested_quantity, row.snapshot["policy"]):
         return ["modified", "rejected"], "Suggested quantity must respect MOQ and pack size"
     return ["approved", "modified", "rejected"], None
 
 
-def serialize_recommendation(row, decision=None, product=None, policy=None, stock=None):
+def serialize_recommendation(row, decision=None, product=None, policy=None, stock=None, *, db=None):
     result = {c.name: getattr(row, c.name) for c in InventoryRecommendation.__table__.columns}
     snapshot = row.snapshot if isinstance(row.snapshot, dict) else {}
     diagnostics = snapshot_diagnostics(snapshot)
     evidence_available = has_review_evidence(snapshot, diagnostics)
-    actions, reason = review_options(row, evidence_available, product, policy, stock)
+    supply = incoming_orders(db, row.product_id) if db is not None and snapshot_mode(snapshot) == "live" else []
+    actions, reason = review_options(row, evidence_available, product, policy, stock, supply)
     result["snapshot"] = {**snapshot, "diagnostics": diagnostics}
     result["evidence_available"] = evidence_available
     result["allowed_review_actions"] = actions
@@ -200,13 +204,13 @@ def recommendation_query():
 
 def list_recommendations(db: Session, limit: int, offset: int) -> list[dict]:
     query = recommendation_query().order_by(InventoryRecommendation.id.desc()).limit(limit).offset(offset)
-    return [serialize_recommendation(*row) for row in db.execute(query)]
+    return [serialize_recommendation(*row, db=db) for row in db.execute(query)]
 
 
 def get_recommendation(db: Session, recommendation_id: int) -> dict | None:
     query = recommendation_query().where(InventoryRecommendation.id == recommendation_id)
     row = db.execute(query).one_or_none()
-    return serialize_recommendation(*row) if row is not None else None
+    return serialize_recommendation(*row, db=db) if row is not None else None
 
 
 def recommendation_inbox(db: Session, mode: str, status: str | None, search: str, limit: int, offset: int) -> dict:
@@ -226,7 +230,7 @@ def recommendation_inbox(db: Session, mode: str, status: str | None, search: str
                            row.created_at.desc(), row.id.desc()).limit(limit).offset(offset)
     items = []
     for recommendation, decision, product, policy, stock in db.execute(query):
-        items.append({**serialize_recommendation(recommendation, decision, product, policy, stock),
+        items.append({**serialize_recommendation(recommendation, decision, product, policy, stock, db=db),
                       "product_name": product.name if product else "Unavailable product",
                       "product_sku": product.sku if product else ""})
     return {"items": items, "total": total, "limit": limit, "offset": offset}
@@ -253,21 +257,23 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
     if issue:
         raise ValueError(issue)
     inventory = None
+    supply = []
     if payload["mode"] == "live":
         if issue := live_forecast_issue(run, date.today()):
             raise ValueError(issue)
-        if not payload.get("confirms_no_incoming_orders"):
-            raise ValueError("Confirm that no incoming supplier orders exist before using live mode")
         inventory = db.scalar(select(Inventory).where(Inventory.product_id == product.id).with_for_update())
         if inventory is None:
             raise ValueError("Inventory not initialized")
         on_hand = inventory.quantity_on_hand
+        supply = incoming_orders(db, product.id)
     else:
         on_hand = payload["simulated_on_hand"]
     values = policy_dict(policy)
+    receipts = weekly_receipts(supply, run.as_of_date) if payload["mode"] == "live" else payload["simulated_receipts"]
     result = calculate_replenishment([row.predicted_quantity for row in forecasts], on_hand,
-                                      payload["simulated_receipts"], values)
+                                      receipts, values)
     snapshot = {"request": payload, "policy": values, "on_hand": on_hand,
+                "incoming_orders": supply, "receipts": receipts,
                 "committed": 0, "commitment_assumption": "Completed sales already deducted; reservations unsupported",
                 "decision_date": run.as_of_date.isoformat(), "mode": payload["mode"],
                 "forecast": [{"period_start": f.period_start.isoformat(), "quantity": str(f.predicted_quantity)}
@@ -284,7 +290,7 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
     db.add(row)
     db.commit()
     db.refresh(row)
-    return serialize_recommendation(row, product=product, policy=policy, stock=inventory)
+    return serialize_recommendation(row, product=product, policy=policy, stock=inventory, db=db)
 
 
 def review_recommendation(
@@ -310,6 +316,7 @@ def review_recommendation(
             stock = db.scalar(select(Inventory).where(Inventory.product_id == row.product_id).with_for_update())
         actions, reason = review_options(
             row, has_review_evidence(snapshot, snapshot_diagnostics(snapshot)), product, policy, stock,
+            incoming_orders(db, row.product_id) if snapshot_mode(snapshot) == "live" else [],
         )
         if action not in actions:
             raise ValueError(reason)

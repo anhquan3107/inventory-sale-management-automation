@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { Alert, Button, Checkbox, FormControlLabel, Grid, IconButton, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Button, Grid, IconButton, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
 import { decisionApi } from '../../api/decision'
 import { apiErrorMessage } from '../../api/errors'
@@ -26,12 +26,10 @@ export default function ScenarioForm({ productId, policy, policyDirty, forecast,
   const [mode, setMode] = useState<RecommendationMode>('simulation')
   const [onHand, setOnHand] = useState('')
   const [receipts, setReceipts] = useState<ReceiptDraft[]>([])
-  const [confirmed, setConfirmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const receiptId = useRef(0)
   const retry = useRef<{ signature: string; key: string } | null>(null)
-  const liveAvailable = !!forecast && !forecast.eligibility.reason && !forecast.eligibility.live_reason
   const blocker = !policy ? 'Save a replenishment policy first.'
     : policyDirty ? 'Save or reset the policy edits to continue.'
     : !forecast ? 'Load an evaluated weekly forecast to continue.'
@@ -50,7 +48,7 @@ export default function ScenarioForm({ productId, policy, policyDirty, forecast,
 
   async function generate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (blocker || busy || !forecast || (mode === 'live' && !confirmed)) return
+    if (blocker || busy || !forecast) return
     if (mode === 'simulation' && (!integerInRange(onHand, 0) || receipts.some(
       ({ arrivalWeek, quantity }) => !integerInRange(arrivalWeek, 1, 26) || !integerInRange(quantity, 1),
     ))) {
@@ -62,7 +60,7 @@ export default function ScenarioForm({ productId, policy, policyDirty, forecast,
       run_id: forecast.run_id,
       product_id: productId,
       mode,
-      ...(mode === 'live' ? { confirms_no_incoming_orders: true } : {
+      ...(mode === 'live' ? {} : {
         simulated_on_hand: Number(onHand),
         simulated_receipts: receipts.map(({ arrivalWeek, quantity }) => ({
           arrival_week: Number(arrivalWeek),
@@ -104,7 +102,6 @@ export default function ScenarioForm({ productId, policy, policyDirty, forecast,
               disabled={busy}
               onChange={(event) => {
                 setMode(event.target.value as RecommendationMode)
-                setConfirmed(false)
                 setError('')
               }}
             >
@@ -119,11 +116,7 @@ export default function ScenarioForm({ productId, policy, policyDirty, forecast,
                 disabled={busy} onChange={(event) => { setOnHand(event.target.value); setError('') }}
                 slotProps={{ htmlInput: { inputMode: 'numeric' } }} />
             ) : (
-              <FormControlLabel
-                control={<Checkbox checked={confirmed} disabled={busy || !liveAvailable}
-                  onChange={(event) => { setConfirmed(event.target.checked); setError('') }} />}
-                label='I confirm there are no incoming supplier orders for this product.'
-              />
+              <Typography variant='body2' color='text.secondary'>Database stock and outstanding purchase orders</Typography>
             )}
           </Grid>
         </Grid>
@@ -162,7 +155,7 @@ export default function ScenarioForm({ productId, policy, policyDirty, forecast,
         <Stack direction={{ xs: 'column', sm: 'row' }} alignItems={{ sm: 'center' }} justifyContent='flex-end' spacing={1.5}>
           {blocker && <Typography variant='body2' color='text.secondary'>{blocker}</Typography>}
           <Button type='submit' variant='contained' loading={busy}
-            disabled={!!blocker || (mode === 'live' && !confirmed)}>
+            disabled={!!blocker}>
             Generate recommendation
           </Button>
         </Stack>

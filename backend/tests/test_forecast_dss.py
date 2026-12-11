@@ -406,9 +406,10 @@ class ApiTests(DatabaseFixture):
         self.db.commit()
         self.assertEqual(self.client.get("/decisions/policies").status_code, 403)
 
-    def test_live_requires_explicit_zero_incoming_confirmation(self):
+    def test_live_rejects_simulated_supply_inputs(self):
         response = self.client.post("/decisions/generate", json={
-            "request_key": "live", "run_id": "not-yet-needed", "product_id": 1, "mode": "live"})
+            "request_key": "live", "run_id": "not-yet-needed", "product_id": 1, "mode": "live",
+            "simulated_receipts": [{"arrival_week": 1, "quantity": 10}]})
         self.assertEqual(response.status_code, 422)
 
     def test_coverage_declaration_is_explicit_and_versioned(self):
