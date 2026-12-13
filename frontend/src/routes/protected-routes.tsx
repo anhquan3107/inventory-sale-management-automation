@@ -11,6 +11,7 @@ import Decision from '../pages/Decision'
 import Replenishment from '../pages/Replenishment'
 import Purchasing from '../pages/Purchasing'
 import Imports from '../pages/Imports'
+import HistoricalSales from '../pages/HistoricalSales'
 
 export const protectedRoutes: RouteObject[] = [
   {
@@ -21,6 +22,7 @@ export const protectedRoutes: RouteObject[] = [
         children: [
           { path: '/dashboard', element: <Dashboard /> },
           { path: '/sales', element: <Sales /> },
+          { path: '/historical-sales', element: <HistoricalSales /> },
           { path: '/products', element: <Products /> },
           { path: '/inventory', element: <Inventory /> },
           { path: '/decisions', element: <Decision /> },

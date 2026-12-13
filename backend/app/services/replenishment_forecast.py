@@ -25,6 +25,8 @@ FORECAST_STATUS_GUIDANCE = {
     "coverage_ends_before_cutoff": "Extend sales coverage through the Sunday before the review, or use an earlier Monday.",
     "insufficient_history": "This forecast needs more complete weeks of sales history for the requested horizon.",
     "no_sales_signal": "The covered sales history has no recorded demand for this product.",
+    "incomplete_daily_observations": "The daily demand import has missing observations; repair it before forecasting.",
+    "mixed_history_sources": "Imported demand and transaction history cannot be mixed for the same product.",
 }
 
 

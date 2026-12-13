@@ -33,6 +33,8 @@ EVIDENCE_REASONS = {
     "coverage_ends_before_cutoff": "Sales coverage ended before the forecast cutoff.",
     "insufficient_history": "The forecast had insufficient sales history.",
     "no_sales_signal": "The covered sales history had no recorded demand.",
+    "incomplete_daily_observations": "Imported daily demand observations were incomplete.",
+    "mixed_history_sources": "The product had conflicting demand-history sources.",
 }
 
 

@@ -4,6 +4,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from models.forecast_evidence import ForecastCoverage
+from models.daily_demand import DailyDemand
+from models.m5_price import M5Price
 from models.product import Product
 from models.sales_item import SalesItem
 from models.sales_order import SalesOrder
@@ -65,25 +67,50 @@ def get_history(db: Session, product_id: int, granularity: str, as_of_date: date
         first = add_period(first, granularity)
     # Fixed lookback does not change when the requested prediction horizon changes.
     first = max(first, add_period(cutoff, granularity, -156 if granularity == "weekly" else -60))
-    # PostgreSQL timestamps are stored with time zones; bucket them in UTC explicitly.
-    order_timestamp = (func.timezone("UTC", SalesOrder.order_date)
-                       if db.get_bind().dialect.name == "postgresql" else SalesOrder.order_date)
-    daily = func.date(order_timestamp)
-    rows = db.execute(
-        select(daily.label("day"), func.sum(SalesItem.quantity).label("quantity"))
-        .join(SalesOrder, SalesOrder.id == SalesItem.sales_order_id)
-        .where(SalesItem.product_id == product_id, daily >= first.isoformat(), daily < cutoff.isoformat())
-        .group_by(daily)
-    ).all()
+    has_daily_demand = db.scalar(select(DailyDemand.product_id).where(DailyDemand.product_id == product_id).limit(1)) is not None
+    if has_daily_demand or coverage.source == "m5":
+        base["history_store"] = "daily_demand_v1"
+        if coverage.source != "m5" or db.scalar(select(SalesItem.id).where(SalesItem.product_id == product_id).limit(1)) is not None:
+            base["status"] = "mixed_history_sources"
+            return base
+        rows = db.execute(select(DailyDemand.day, DailyDemand.quantity).where(
+            DailyDemand.product_id == product_id, DailyDemand.day >= first, DailyDemand.day < cutoff,
+        ).order_by(DailyDemand.day)).all()
+        if len(rows) != max(0, (cutoff - first).days):
+            base["status"] = "incomplete_daily_observations"
+            return base
+    else:
+        # PostgreSQL timestamps are stored with time zones; bucket them in UTC explicitly.
+        order_timestamp = (func.timezone("UTC", SalesOrder.order_date)
+                           if db.get_bind().dialect.name == "postgresql" else SalesOrder.order_date)
+        daily = func.date(order_timestamp)
+        rows = db.execute(
+            select(daily.label("day"), func.sum(SalesItem.quantity).label("quantity"))
+            .join(SalesOrder, SalesOrder.id == SalesItem.sales_order_id)
+            .where(SalesItem.product_id == product_id, daily >= first.isoformat(), daily < cutoff.isoformat())
+            .group_by(daily)
+        ).all()
     quantities = {}
     for row in rows:
         day = date.fromisoformat(row.day) if isinstance(row.day, str) else row.day
         bucket = period_start(day, granularity)
         quantities[bucket] = quantities.get(bucket, 0.0) + float(row.quantity)
     series = []
+    prices = {}
+    if granularity == "weekly" and coverage.source == "m5" and coverage.configuration.get("price_history") == "m5_prices_v1":
+        base["price_policy"] = "completed native weeks only; missing historical weeks are not filled"
+        for price in db.scalars(select(M5Price).where(M5Price.product_id == product_id, M5Price.week_end < cutoff).order_by(M5Price.week_end)):
+            # A Friday price report belongs to the Monday-Sunday bucket containing that Friday.
+            # Thus it is known before the following Monday forecast origin.
+            prices[period_start(price.week_end, "weekly")] = price
     pointer = first
     while pointer < cutoff:
-        series.append({"period_start": pointer, "quantity": quantities.get(pointer, 0.0)})
+        row = {"period_start": pointer, "quantity": quantities.get(pointer, 0.0)}
+        if base.get("price_policy"):
+            price = prices.get(pointer)
+            row.update(unit_price=float(price.sell_price) if price else None,
+                       price_known_through=price.week_end.isoformat() if price else None)
+        series.append(row)
         pointer = add_period(pointer, granularity)
     base.update(status="ready", rows=series)
     return base

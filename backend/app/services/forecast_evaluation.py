@@ -5,23 +5,30 @@ from datetime import date
 
 from services.forecast_xgboost import MIN_HISTORY, forecast_weekly
 from services.forecast_features import MAX_LAG
+from services.forecast_price_features import FUTURE_PRICE_POLICY, valid_prices
 
 
 MODEL_NAMES = ("naive", "moving_average", "exponential_smoothing")
-WEEKLY_MODEL_NAMES = (*MODEL_NAMES, "xgboost")
+WEEKLY_MODEL_NAMES = (*MODEL_NAMES, "xgboost", "xgboost_price")
 MODEL_CONFIG = {"moving_average_window": 4, "smoothing_alpha": 0.35}
 
 
 def predict(history: list[float], horizon: int, model_name: str,
-            *, periods: list[date] | None = None) -> list[float]:
+            *, periods: list[date] | None = None, prices: list[float | None] | None = None) -> list[float]:
     if not history or horizon < 1 or model_name not in WEEKLY_MODEL_NAMES:
         raise ValueError("A supported model, nonempty history, and positive horizon are required")
     if any(value < 0 for value in history):
         raise ValueError("Sales quantities must be nonnegative")
-    if model_name == "xgboost":
+    if model_name in ("xgboost", "xgboost_price"):
         if periods is None or len(periods) != len(history):
             raise ValueError("XGBoost requires a date for each historical quantity")
         rows = [{"period_start": day, "quantity": value} for day, value in zip(periods, history)]
+        if model_name == "xgboost_price":
+            if prices is None or len(prices) != len(history):
+                raise ValueError("Price-aware XGBoost requires one historical price per quantity")
+            for row, price in zip(rows, prices):
+                row["unit_price"] = price
+            return forecast_weekly(rows, horizon, use_prices=True)
         return forecast_weekly(rows, horizon)
     if model_name == "naive":
         return [history[-1]] * horizon
@@ -56,13 +63,18 @@ def metrics(points: list[dict]) -> dict:
     }
 
 
-def evaluate(history: list[dict], horizon: int, granularity: str) -> dict:
+def evaluate(history: list[dict], horizon: int, granularity: str, *, enable_price_model: bool = False) -> dict:
     values = [row["quantity"] for row in history]
     minimum = 8 if granularity == "weekly" else 4
     result = {"status": "insufficient_history", "selected_model": "unavailable",
               "points": [], "comparison": {}, "test_metrics": metrics([]),
               "candidate_status": {"xgboost": {"eligible": False,
                   "reason": "weekly_only" if granularity != "weekly" else "insufficient_evaluation"}}}
+    result["candidate_status"]["xgboost_price"] = {
+        "eligible": False, "reason": "disabled_by_configuration" if not enable_price_model else (
+            "weekly_only" if granularity != "weekly" else "insufficient_evaluation"),
+        "future_price_policy": FUTURE_PRICE_POLICY,
+    }
     if len(values) < minimum:
         return result
     if not any(values):
@@ -88,13 +100,24 @@ def evaluate(history: list[dict], horizon: int, granularity: str) -> dict:
             "required_training_history": MIN_HISTORY,
             "earliest_origin_training_points": origins[0],
         }
+    prices = [row.get("unit_price") for row in history]
+    price_status = result["candidate_status"]["xgboost_price"]
+    if not enable_price_model:
+        price_status["reason"] = "disabled_by_configuration"
+    elif result["candidate_status"]["xgboost"]["eligible"] and valid_prices(prices):
+        candidates.append("xgboost_price")
+        price_status.update(eligible=True, reason=None)
+    else:
+        price_status["reason"] = (result["candidate_status"]["xgboost"]["reason"]
+                                  if not result["candidate_status"]["xgboost"]["eligible"]
+                                  else "missing_or_incomplete_price_history")
     points = []
     comparison = {}
     for name in candidates:
         for split, starts in (("validation", origins), ("test", [test_start])):
             for origin in starts:
                 forecasts = predict(values[:origin], horizon, name,
-                                    periods=[row["period_start"] for row in history[:origin]])
+                                    periods=[row["period_start"] for row in history[:origin]], prices=prices[:origin])
                 for step, forecast in enumerate(forecasts, start=1):
                     points.append({"model_name": name, "split": split,
                                    "origin": history[origin]["period_start"],

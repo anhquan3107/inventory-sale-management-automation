@@ -36,6 +36,7 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
                           generated_by_user_id=generated_by_user_id, status="completed", as_of_date=as_of_date,
                           settings={"version": "forecast-v3", "models": MODEL_CONFIG,
                                     "xgboost": model_metadata(), "evaluation_version": "weekly-xgboost-v1",
+                                    "price_features_enabled": False,
                                     "selection_metric": "validation_mae", "test": "last_full_horizon",
                                     "interval_method": "not_calibrated_bounds_omitted",
                                     "date_basis": "UTC calendar date", "product_ids": ids})
@@ -53,7 +54,7 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
                 selected = evaluation["selected_model"]
                 details = {**prepared, "status": evaluation["status"],
                            "nonzero_points": sum(r["quantity"] > 0 for r in rows),
-                           "history": [{"period_start": r["period_start"].isoformat(), "quantity": r["quantity"]}
+                           "history": [{**r, "period_start": r["period_start"].isoformat()}
                                        for r in rows],
                            "comparison": evaluation["comparison"],
                            "candidate_status": evaluation["candidate_status"],
@@ -70,7 +71,7 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
                     unavailable += 1
                     continue
                 forecasts = predict([r["quantity"] for r in rows], horizon, selected,
-                                    periods=[r["period_start"] for r in rows])
+                                    periods=[r["period_start"] for r in rows], prices=[r.get("unit_price") for r in rows])
                 start = period_start(as_of_date, granularity)
                 for step, quantity in enumerate(forecasts, start=1):
                     target = add_period(start, granularity, step - 1)
