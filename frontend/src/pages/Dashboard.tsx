@@ -22,6 +22,7 @@ import {
   TrendingUp as TrendingIcon,
   Warning as WarningIcon,
 } from '@mui/icons-material'
+import { Link } from 'react-router-dom'
 import { dashboardApi } from '../api/dashboard'
 import type {
   DashboardSummaryResponse,
@@ -153,11 +154,12 @@ const Dashboard = () => {
               Dashboard
             </Typography>
             <Typography variant='body2' sx={{ color: '#666666' }}>
-              Snapshot of business performance and inventory alerts.
+              Snapshot of business performance and inventory alerts. The revenue trend covers the last 7 calendar days.
             </Typography>
           </Box>
 
-          <Stack direction='row' spacing={1}>
+          <Stack direction='row' spacing={1} useFlexGap flexWrap='wrap' justifyContent='flex-end'>
+            <Button component={Link} to='/historical-sales' size='small'>Historical sales</Button>
             <Chip label='Window: 7 days' size='small' />
             <Button
               variant='outlined'

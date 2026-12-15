@@ -20,6 +20,8 @@ from routers.dashboard import router as dashboard_router
 from routers.forecast import router as forecast_router
 from routers.decisions import router as decisions_router
 from routers.sales_import import router as sales_import_router
+from routers.purchasing import router as purchasing_router
+from routers.historical_sales import router as historical_sales_router
 
 
 import models
@@ -49,6 +51,8 @@ app = FastAPI(
 
 origins = [
     "http://localhost:5173",
+    "http://localhost:5174",
+    "http://127.0.0.1:5174",
 ]
 
 app.add_middleware(
@@ -71,6 +75,8 @@ app.include_router(dashboard_router)
 app.include_router(forecast_router)
 app.include_router(decisions_router)
 app.include_router(sales_import_router)
+app.include_router(purchasing_router)
+app.include_router(historical_sales_router)
 
 
 

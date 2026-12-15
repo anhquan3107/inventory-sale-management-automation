@@ -77,7 +77,7 @@ const ChangePassword = () => {
         current_password: currentPassword,
         new_password: newPassword,
       })
-      navigate('/dashboard', { replace: true })
+      navigate('/business-assumptions', { replace: true })
     } catch {
       setError('Failed to change password. Please check your current password.')
     } finally {

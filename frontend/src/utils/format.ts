@@ -14,6 +14,8 @@ const models: Record<string, string> = {
   naive: 'Naive',
   moving_average: 'Moving average',
   exponential_smoothing: 'Exponential smoothing',
+  xgboost: 'XGBoost',
+  xgboost_price: 'XGBoost + price',
   unavailable: 'Unavailable',
 }
 

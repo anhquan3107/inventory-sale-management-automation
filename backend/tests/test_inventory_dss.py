@@ -39,8 +39,8 @@ def add_forecast(db, run, product_id, status="evaluated", weeks=3):
                                       period_end=period + timedelta(days=6), predicted_quantity=DEMAND))
 
 
-def add_run(db, run_id, product_ids=None, review_date=REVIEW_DATE):
-    settings = {"version": "baseline-v2"}
+def add_run(db, run_id, product_ids=None, review_date=REVIEW_DATE, version="baseline-v2"):
+    settings = {"version": version}
     if product_ids is not None:
         settings["product_ids"] = product_ids
     run = ForecastRun(run_id=run_id, as_of_date=review_date, weekly_horizon=3,
@@ -178,6 +178,117 @@ class ExceptionApiTests(DatabaseFixture):
         response = self.client.get("/decisions/exceptions", params={"run_id": run_id, **params})
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_supported_versions_generate_classify_and_review(self):
+        product_id = self.product().id
+        self.db.add(Inventory(product_id=product_id, quantity_on_hand=90))
+        self.db.commit()
+        put_policy(self.db, product_id, POLICY)
+        for version in ("baseline-v2", "forecast-v3"):
+            with self.subTest(version=version):
+                run = add_run(self.db, version, [product_id], version=version)
+                add_forecast(self.db, run, product_id)
+                self.db.commit()
+                forecast = self.client.get("/decisions/weekly-forecast", params={
+                    "run_id": version, "product_id": product_id,
+                })
+                self.assertEqual(forecast.status_code, 200, forecast.text)
+                self.assertIsNone(forecast.json()["eligibility"]["reason"])
+                self.assertEqual(self.exceptions(version)["items"][0]["classification"], "not_generated")
+                recommendation = self.generate(version, product_id, f"{version}-recommendation")
+                self.assertEqual(self.exceptions(version)["items"][0]["classification"], "shortage_within_lead_time")
+                path = f"/decisions/recommendations/{recommendation['id']}"
+                response = self.client.patch(path, json={"action": "approved"})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(self.exceptions(version)["items"][0]["review_status"], "approved")
+                self.assertEqual(self.client.get(path).json()["snapshot"], recommendation["snapshot"])
+        stock = self.db.scalar(select(Inventory).where(Inventory.product_id == product_id))
+        self.assertEqual(stock.quantity_on_hand, 90)
+
+    def test_manager_inbox_filters_priority_pagination_and_access(self):
+        ids = self.products("Coffee", "Tea")
+        run = add_run(self.db, "inbox-run", list(ids.values()), version="forecast-v3")
+        for product_id in ids.values():
+            add_forecast(self.db, run, product_id)
+        self.db.commit()
+        for product_id in ids.values():
+            put_policy(self.db, product_id, POLICY)
+        urgent = self.generate(run.run_id, ids["Coffee"], "inbox-urgent", 0)
+        clear = self.generate(run.run_id, ids["Tea"], "inbox-clear", 300)
+        # Legacy operational records appear in the unified inbox and remain filterable by older clients.
+        self.db.add(InventoryRecommendation(run_ref_id=run.id, product_id=ids["Tea"], request_key="inbox-live",
+                    snapshot={**clear["snapshot"], "mode": "live"}, suggested_quantity=0,
+                    action="no_action", status="pending", created_by_user_id=1))
+        newer = add_run(self.db, "newer-inbox-run", [ids["Tea"]], review_date=REVIEW_DATE + timedelta(weeks=1))
+        add_forecast(self.db, newer, ids["Tea"])
+        self.db.commit()
+        self.generate(newer.run_id, ids["Tea"], "inbox-newer", 300)
+        response = self.client.get("/decisions/inbox")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([item["run_id"] for item in response.json()["items"]], [newer.run_id, run.run_id, run.run_id, run.run_id])
+        response = self.client.get("/decisions/inbox", params={"run_id": run.run_id})
+        self.assertEqual(response.json()["total"], 3)
+        self.assertEqual(response.json()["items"][0]["review_date"], REVIEW_DATE.isoformat())
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "run_id": run.run_id, "status": "pending", "limit": 1})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["total"], 2)
+        self.assertEqual(response.json()["items"][0]["id"], urgent["id"])
+        self.assertEqual(response.json()["items"][0]["product_name"], "Coffee")
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "run_id": run.run_id, "offset": 1, "limit": 1})
+        self.assertEqual(response.json()["items"][0]["id"], clear["id"])
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "search": "COFF"})
+        self.assertEqual(response.json()["total"], 1)
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "search": "%"})
+        self.assertEqual(response.json()["total"], 0)
+        for direction, expected in (("asc", [urgent["id"], clear["id"]]),
+                                    ("desc", [clear["id"], urgent["id"]])):
+            for offset, recommendation_id in enumerate(expected):
+                response = self.client.get("/decisions/inbox", params={
+                    "mode": "simulation", "run_id": run.run_id, "sort_product": direction,
+                    "limit": 1, "offset": offset,
+                })
+                self.assertEqual(response.json()["items"][0]["id"], recommendation_id)
+        self.client.patch(f"/decisions/recommendations/{urgent['id']}", json={"action": "approved"})
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "status": "approved"})
+        self.assertEqual(response.json()["total"], 1)
+        self.assertEqual(response.json()["items"][0]["status"], "approved")
+        archived = self.db.get(InventoryRecommendation, clear["id"])
+        archived.snapshot = {**archived.snapshot, "archived": True}
+        self.db.commit()
+        remaining_ids = [item["id"] for item in self.client.get("/decisions/inbox").json()["items"]]
+        self.assertNotIn(clear["id"], remaining_ids)
+        self.assertEqual(self.client.get(f"/decisions/recommendations/{clear['id']}").status_code, 200)
+        self.assertEqual(self.client.get("/decisions/inbox", params={"mode": "invalid"}).status_code, 422)
+        self.claims["role"] = "staff"
+        self.assertEqual(self.client.get("/decisions/inbox").status_code, 403)
+
+    def test_unsupported_versions_and_review_dates_remain_blocked(self):
+        product_id = self.product().id
+        run = add_run(self.db, "unsupported-run", [product_id])
+        add_forecast(self.db, run, product_id)
+        self.db.commit()
+        put_policy(self.db, product_id, POLICY)
+        cases = [(None, REVIEW_DATE), ({}, REVIEW_DATE),
+                 ({"version": "baseline-v1"}, REVIEW_DATE),
+                 ({"version": "forecast-v99"}, REVIEW_DATE),
+                 ({"version": "forecast-v3"}, None),
+                 ({"version": "forecast-v3"}, REVIEW_DATE + timedelta(days=1))]
+        for settings, cutoff in cases:
+            with self.subTest(settings=settings, cutoff=cutoff):
+                run.settings, run.as_of_date = settings, cutoff
+                self.db.commit()
+                forecast = self.client.get("/decisions/weekly-forecast", params={
+                    "run_id": run.run_id, "product_id": product_id,
+                })
+                self.assertEqual(forecast.status_code, 200, forecast.text)
+                self.assertIsNotNone(forecast.json()["eligibility"]["reason"])
+                response = self.client.post("/decisions/generate", json=request_for(run.run_id, product_id))
+                self.assertEqual(response.status_code, 409, response.text)
+                item = self.exceptions(run.run_id)["items"][0]
+                self.assertEqual(item["classification"], "insufficient_evidence")
+                self.assertIsNone(item["suggested_quantity"])
+        self.assertEqual(self.db.scalar(select(func.count(InventoryRecommendation.id))), 0)
+        self.assertEqual(self.db.scalar(select(func.count(RecommendationDecision.id))), 0)
 
     def test_priority_snapshot_modes_latest_before_review_filter_and_totals(self):
         ids = self.products("urgent", "later", "planned", "excess", "clear", "no-data", "waiting", "short", "gap", "outside")

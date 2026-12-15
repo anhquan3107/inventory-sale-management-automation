@@ -17,20 +17,26 @@ import {
   Inventory as InventoryIcon,
   EventRepeatOutlined,
   FactCheckOutlined,
+  LocalShippingOutlined,
   FileUpload as ImportsIcon,
+  HistoryOutlined,
+  MenuBookOutlined,
 } from '@mui/icons-material'
 import { Link, useLocation } from 'react-router-dom'
 import { useTheme } from '@mui/material/styles'
 import { useAuth } from '../../hooks/use-auth'
 
 const navItems = [
+  { label: 'Business assumptions', path: '/business-assumptions', icon: <MenuBookOutlined /> },
   { label: 'Dashboard', path: '/dashboard', icon: <DashboardIcon /> },
-  { label: 'Sales', path: '/sales', icon: <SalesIcon /> },
+  { label: 'Historical sales', path: '/historical-sales', icon: <HistoryOutlined /> },
+  { label: 'Sales orders', path: '/sales', icon: <SalesIcon /> },
   { label: 'Products', path: '/products', icon: <CategoryIcon /> },
   { label: 'Inventory', path: '/inventory', icon: <InventoryIcon /> },
   { label: 'Imports', path: '/imports', icon: <ImportsIcon />, adminOnly: true },
-  { label: 'Decisions', path: '/decisions', icon: <FactCheckOutlined />, adminOnly: true },
-  { label: 'Replenishment', path: '/replenishment', icon: <EventRepeatOutlined />, adminOnly: true },
+  { label: 'Decision inbox', path: '/decisions', icon: <FactCheckOutlined />, adminOnly: true },
+  { label: 'Replenishment planning', path: '/replenishment', icon: <EventRepeatOutlined />, adminOnly: true },
+  { label: 'Purchasing', path: '/purchasing', icon: <LocalShippingOutlined />, adminOnly: true },
 ]
 
 interface Props {

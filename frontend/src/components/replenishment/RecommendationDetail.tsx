@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Grid, MenuItem,
   Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography,
@@ -81,6 +82,9 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
       </Stack>
       <Typography variant='body2' color='text.secondary'>Recorded by user #{decision.user_id}</Typography>
       {decision.reason && <Typography sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{decision.reason}</Typography>}
+      {snapshot.mode === 'live' && status !== 'rejected' && decision.quantity > 0 && (
+        <Button component={Link} to='/purchasing?tab=approved' sx={{ alignSelf: 'flex-start' }}>Open purchasing</Button>
+      )}
     </Stack>
   )
 
@@ -125,7 +129,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
         maxWidth='sm'
         aria-labelledby='recommendation-title'
       >
-        <DialogTitle id='recommendation-title'>Recommendation #{recommendation.id}</DialogTitle>
+        <DialogTitle id='recommendation-title'>Review recommendation</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
             <Typography variant='body1' sx={{ overflowWrap: 'anywhere' }}>{productLabel}</Typography>
@@ -143,7 +147,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     )
   }
 
-  const receipts = Array.isArray(snapshot.request.simulated_receipts) ? snapshot.request.simulated_receipts : []
+  const receipts = snapshot.receipts ?? (Array.isArray(snapshot.request.simulated_receipts) ? snapshot.request.simulated_receipts : [])
   let receiptTotal = 0
   const receiptsByWeek = new Map<number, number>()
   for (const { arrival_week, quantity } of receipts) {
@@ -161,9 +165,8 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     ['Lead-time demand', `${formatQuantity(result.lead_time_demand)} units`],
     ['Safety stock', `${formatQuantity(policy.safety_stock)} units`],
     ['Minimum order / pack size', `${formatQuantity(policy.minimum_order_quantity)} / ${formatQuantity(policy.pack_size)} units`],
+    ...(snapshot.stock_basis ? [['Stock source', snapshot.stock_basis] as const] : []),
     ['Demand model', snapshot.model ? modelLabel(snapshot.model) : 'Unavailable'],
-    ['Dataset', snapshot.dataset_version ?? 'Unavailable'],
-    ['Forecast run', snapshot.request.run_id],
   ]
 
   return (
@@ -174,13 +177,13 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
       maxWidth='md'
       aria-labelledby='recommendation-title'
     >
-      <DialogTitle id='recommendation-title'>Recommendation #{recommendation.id}</DialogTitle>
+      <DialogTitle id='recommendation-title'>Review recommendation</DialogTitle>
       <DialogContent dividers>
         <Stack spacing={2}>
           <Box>
             <Typography variant='h6' component='h2' sx={{ overflowWrap: 'anywhere' }}>{productLabel}</Typography>
             <Typography variant='body2' color='text.secondary'>
-              {snapshot.mode === 'live' ? 'Live inventory' : 'Simulation'} · {formatDay(snapshot.decision_date)} · Policy v{policy.version}
+              Review date {formatDay(snapshot.decision_date)}
             </Typography>
           </Box>
 
@@ -209,6 +212,12 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
               </Grid>
             </Grid>
           </Paper>
+
+          {snapshot.mode === 'live' && !!snapshot.incoming_orders?.length && (
+            <Alert severity='info'>Incoming supply: {snapshot.incoming_orders.map((order) =>
+              `PO-${String(order.purchase_order_id).padStart(6, '0')}: ${formatQuantity(order.quantity)} units, expected ${formatDay(order.expected_on)}`
+            ).join('; ')}. Delivery dates are grouped into weekly buckets; overdue supply is assumed in week 1.</Alert>
+          )}
 
           <Box component='section' aria-labelledby='projection-heading'>
             <Stack
@@ -345,7 +354,9 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
                 onSubmit={review}
               >
                 <Typography variant='body2' color='text.secondary'>
-                  This records an advisory decision. Purchase orders and inventory updates are handled separately.
+                  {snapshot.mode === 'live'
+                    ? 'An approved recommendation can become a purchase order. Inventory changes when goods arrive.'
+                    : 'Approval records the review of the forecast and stock assumptions.'}
                 </Typography>
                 <Grid container spacing={1.5}>
                   <Grid size={{ xs: 12, sm: 6 }}>

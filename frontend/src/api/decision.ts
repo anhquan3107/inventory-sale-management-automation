@@ -4,6 +4,7 @@ import type {
   DecisionRequest,
   ExceptionQuery,
   InventoryExceptionPage,
+  InboxRecommendation,
   PolicyValues,
   Recommendation,
   RecommendationRequest,
@@ -14,10 +15,18 @@ import type {
 const { DECISIONS } = API_PATHS
 
 export const decisionApi = {
+  async inbox(params: { run_id?: string; sort_product?: 'asc' | 'desc'; status?: string; search: string; limit: number; offset: number }, signal: AbortSignal) {
+    return (await axios.get<{ items: InboxRecommendation[]; total: number }>(
+      DECISIONS.INBOX, { params, signal },
+    )).data
+  },
   async weeklyForecast(productId: number, runId?: string) {
     return (await axios.get<WeeklyForecast>(DECISIONS.WEEKLY_FORECAST, {
       params: { product_id: productId, run_id: runId },
     })).data
+  },
+  async m5Stock(productId: number, signal?: AbortSignal) {
+    return (await axios.get<{ quantity_on_hand: number }>(DECISIONS.M5_STOCK(productId), { signal })).data.quantity_on_hand
   },
   async policies() {
     return (await axios.get<ReplenishmentPolicy[]>(DECISIONS.POLICIES)).data
@@ -25,7 +34,7 @@ export const decisionApi = {
   async savePolicy(productId: number, values: PolicyValues) {
     return (await axios.put<ReplenishmentPolicy>(DECISIONS.POLICY(productId), values)).data
   },
-  async generateRecommendation(request: RecommendationRequest) {
+  async generateRecommendation(request: Omit<RecommendationRequest, 'mode'>) {
     return (await axios.post<Recommendation>(DECISIONS.GENERATE, request)).data
   },
   async exceptions(params: ExceptionQuery, signal: AbortSignal) {

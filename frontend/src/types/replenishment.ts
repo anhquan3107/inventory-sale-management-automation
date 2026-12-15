@@ -41,6 +41,7 @@ interface ForecastPrediction {
 }
 
 export interface WeeklyForecast extends ForecastRun {
+  product_ids: number[]
   accuracy: ForecastAccuracy | null
   predictions: ForecastPrediction[]
   eligibility: {
@@ -157,9 +158,12 @@ export interface Recommendation {
     request: RecommendationRequest
     policy: ReplenishmentPolicy
     on_hand: number
+    stock_basis?: string
     decision_date: string
     mode: RecommendationMode
     forecast: { period_start: string; quantity: string }[]
+    receipts?: SimulatedReceipt[]
+    incoming_orders?: { purchase_order_id: number; quantity: number; expected_on: string }[]
     diagnostics?: RecommendationDiagnostics
     model: string
     dataset_version: string | null
@@ -173,4 +177,12 @@ export interface Recommendation {
       projected_week_end_stock: string[]
     }
   }
+}
+
+export interface InboxRecommendation extends Recommendation {
+  product_name: string
+  product_sku: string
+  run_ref_id: number
+  run_id: string | null
+  review_date: string | null
 }

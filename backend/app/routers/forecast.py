@@ -18,10 +18,30 @@ from services.forecast_engine import (
 )
 from models.forecast_evidence import ForecastCoverage
 from models.product import Product
+from services.sales_prices import m5_sales_prices
 from utils.security.bearer import require_admin, require_auth
 
 
 router = APIRouter(prefix="/forecast", tags=["Forecast"])
+
+
+@router.get("/price-history", summary="Read historical M5 selling prices, not supplier costs")
+def price_history(product_id: int = Query(ge=1), limit: int = Query(default=500, ge=1, le=1000),
+                  offset: int = Query(default=0, ge=0), current_user: dict = Depends(require_auth),
+                  db: Session = Depends(get_db)):
+    product = db.get(Product, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+    coverage = db.get(ForecastCoverage, product_id)
+    prices = (m5_sales_prices(db, product_id, coverage.observed_through)
+              if coverage and coverage.configuration.get("history_store") == "sales_items" else [])
+    return {"product_id": product_id, "dataset_version": coverage.dataset_version if coverage else None,
+            "price_basis": "weekly selling prices observed on M5 sales lines",
+            "availability_assumption": "historical prices for weeks with recorded sales",
+            "used_in_forecast_models": False, "catalog_price": str(product.unit_price),
+            "catalog_price_week_end": None,
+            "catalog_price_basis": "last completed historical price at dataset end",
+            "total": len(prices), "limit": limit, "offset": offset, "items": prices[offset:offset + limit]}
 
 
 @router.post(

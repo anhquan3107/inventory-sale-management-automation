@@ -9,6 +9,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from models import SalesItem
 
+M5_ORDER_PREFIX = "M5/"
+
+
 class SalesOrder(Base):
     __tablename__ = "sales_orders"
 

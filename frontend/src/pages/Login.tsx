@@ -105,7 +105,7 @@ const Login = () => {
       if (result.must_change_password) {
         navigate('/change-password', { replace: true })
       } else {
-        navigate('/dashboard', { replace: true })
+        navigate('/business-assumptions', { replace: true })
       }
     } finally {
       setSubmitting(false)

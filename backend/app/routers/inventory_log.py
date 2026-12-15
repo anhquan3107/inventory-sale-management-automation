@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
@@ -15,12 +17,14 @@ def list_inventory_logs(
     product_id: int | None = Query(default=None),
     log_type: InventoryLogType | None = Query(default=None),
     limit: int = Query(default=100, le=500),
-    offset: int = Query(default=0)
+    offset: int = Query(default=0),
+    before: datetime | None = Query(default=None),
 ):
     return get_inventory_logs(
         db=db,
         product_id=product_id,
         log_type=log_type,
         limit=limit,
-        offset=offset
+        offset=offset,
+        before=before,
     )

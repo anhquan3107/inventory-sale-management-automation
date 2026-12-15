@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Alert, Button, Chip, CircularProgress, Paper, Stack, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, Typography,
@@ -13,8 +14,6 @@ const pageSize = 10
 
 interface Props {
   products: ProductResponse[]
-  reviewed: Record<number, Recommendation>
-  onOpen: (recommendation: Recommendation) => void
 }
 
 interface Page {
@@ -23,13 +22,13 @@ interface Page {
   error: string
 }
 
-export default function RecommendationHistory({ products, reviewed, onOpen }: Props) {
+export default function RecommendationHistory({ products }: Props) {
   const [offset, setOffset] = useState(0)
   const [attempt, setAttempt] = useState(0)
   const [page, setPage] = useState<Page | null>(null)
   const key = `${offset}:${attempt}`
   const ready = page?.key === key
-  const items = ready ? page.items.slice(0, pageSize).map((item) => reviewed[item.id] ?? item) : []
+  const items = ready ? page.items.slice(0, pageSize) : []
   const hasNext = ready && page.items.length > pageSize
   const error = ready && page.error
 
@@ -101,16 +100,15 @@ export default function RecommendationHistory({ products, reviewed, onOpen }: Pr
                   <TableCell scope='col'>Product</TableCell>
                   <TableCell scope='col'>SKU</TableCell>
                   <TableCell scope='col'>Review date</TableCell>
-                  <TableCell scope='col'>Mode</TableCell>
                   <TableCell scope='col' align='right'>Suggested order</TableCell>
                   <TableCell scope='col'>Status</TableCell>
-                  <TableCell scope='col' align='right'>Details</TableCell>
+                  <TableCell scope='col' align='right'>Manager review</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {items.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} sx={{ color: 'text.secondary' }}>
+                    <TableCell colSpan={6} sx={{ color: 'text.secondary' }}>
                       {offset ? 'No recommendations on this page.' : 'No recommendations yet.'}
                     </TableCell>
                   </TableRow>
@@ -122,9 +120,6 @@ export default function RecommendationHistory({ products, reviewed, onOpen }: Pr
                       <TableCell>{product?.sku ?? '—'}</TableCell>
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         {item.snapshot.decision_date ? formatDay(item.snapshot.decision_date) : '—'}
-                      </TableCell>
-                      <TableCell>
-                        {item.snapshot.mode === 'live' ? 'Live' : item.snapshot.mode === 'simulation' ? 'Simulation' : '—'}
                       </TableCell>
                       <TableCell align='right'>
                         {formatQuantity(item.suggested_quantity)} units
@@ -143,10 +138,10 @@ export default function RecommendationHistory({ products, reviewed, onOpen }: Pr
                       <TableCell align='right'>
                         <Button
                           size='small'
-                          onClick={() => onOpen(item)}
-                          aria-label={`View recommendation ${item.id}`}
+                          component={Link}
+                          to={`/decisions?mode=${item.snapshot.mode === 'simulation' ? 'simulation' : 'live'}`}
                         >
-                          View
+                          Decision inbox
                         </Button>
                       </TableCell>
                     </TableRow>

@@ -44,10 +44,12 @@ export const API_PATHS = {
     PRODUCT_COVERAGE: (productId: number) => `/forecast/coverage/${productId}`,
   },
   DECISIONS: {
+    INBOX: '/decisions/inbox',
     WEEKLY_FORECAST: '/decisions/weekly-forecast',
     POLICIES: '/decisions/policies',
     POLICY: (productId: number) => `/decisions/policies/${productId}`,
     GENERATE: '/decisions/generate',
+    M5_STOCK: (id: number) => `/decisions/m5-stock/${id}`,
     EXCEPTIONS: '/decisions/exceptions',
     RECOMMENDATIONS: '/decisions/recommendations',
     RECOMMENDATION: (id: number) => `/decisions/recommendations/${id}`,

@@ -19,6 +19,7 @@ export type InventoryLogType =
   | 'RESTOCK'
   | 'ADJUSTMENT'
   | 'RETURN'
+  | 'M5_REPLAY'
 
 export interface InventoryLogResponse {
   id: number
@@ -36,4 +37,5 @@ export interface ListInventoryLogsParams {
   log_type?: InventoryLogType
   limit?: number
   offset?: number
+  before?: string
 }
