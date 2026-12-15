@@ -20,7 +20,7 @@ export const API_PATHS = {
   },
   SALES: {
     CREATE: '/sales/',
-    LIST: '/sales',
+    PAGE: '/sales/page',
     BY_ID: (orderId: number) => `/sales/${orderId}`,
   },
   IMPORTS: {

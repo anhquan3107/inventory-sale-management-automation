@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import select
+from sqlalchemy import func, select
 from typing import Sequence
 from datetime import datetime
 
@@ -7,13 +7,12 @@ from models.sales_order import SalesOrder
 from models.sales_item import SalesItem
 
 
-def list_sales(
-    db: Session,
+def sales_query(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     sales_channel: str | None = None,
     product_id: int | None = None,
-) -> Sequence[SalesOrder]:
+):
     stmt = select(SalesOrder)
 
     if date_from:
@@ -26,15 +25,31 @@ def list_sales(
         stmt = stmt.where(SalesOrder.sales_channel == sales_channel)
 
     if product_id:
-        stmt = (
-            stmt.join(SalesItem)
-            .where(SalesItem.product_id == product_id)
-            .distinct()
-        )
+        stmt = stmt.where(SalesOrder.items.any(SalesItem.product_id == product_id))
+    return stmt
 
-    stmt = stmt.order_by(SalesOrder.order_date.desc())
 
-    return db.execute(stmt).scalars().all()
+def list_sales(
+    db: Session,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    sales_channel: str | None = None,
+    product_id: int | None = None,
+) -> Sequence[SalesOrder]:
+    stmt = sales_query(date_from, date_to, sales_channel, product_id)
+    return db.scalars(stmt.order_by(SalesOrder.order_date.desc(), SalesOrder.id.desc())).all()
+
+
+def list_sales_page(
+    db: Session, *, date_from: datetime | None, date_to: datetime | None,
+    sales_channel: str | None, product_id: int | None, sort: str, limit: int, offset: int,
+) -> dict:
+    stmt = sales_query(date_from, date_to, sales_channel, product_id)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery()))
+    if sort == "date":
+        stmt = stmt.order_by(SalesOrder.order_date.desc())
+    items = db.scalars(stmt.order_by(SalesOrder.id.desc()).limit(limit).offset(offset)).all()
+    return {"items": items, "total": total}
 
 
 def get_sale_detail(

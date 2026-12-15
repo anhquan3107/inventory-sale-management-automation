@@ -69,7 +69,7 @@ export default function HistoricalSales() {
   return <Box sx={{ maxWidth: 1500, mx: 'auto' }}>
     <Stack direction='row' justifyContent='space-between' alignItems='center' sx={{ mb: 2 }}>
       <Box sx={{ minWidth: 0 }}>
-        <Typography variant='h5' component='h1' sx={{ fontWeight: 700, letterSpacing: 0 }}>Historical sales</Typography>
+        <Typography variant='h6' component='h2' sx={{ fontWeight: 700 }}>M5 sales trends</Typography>
         <Typography variant='body2' color='text.secondary'>M5 / {selected?.store_id ?? [...new Set(products.map((p) => p.store_id))].filter(Boolean).join(', ')}</Typography>
       </Box>
       <Tooltip title='Refresh historical sales'><IconButton aria-label='Refresh historical sales' onClick={() => {

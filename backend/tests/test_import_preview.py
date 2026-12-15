@@ -289,6 +289,32 @@ class ImportPreviewTests(unittest.TestCase):
             self.assertEqual(db.scalars(select(models.InventoryLog.log_type)).all(), ["RESTOCK"])
             self.assertEqual(db.scalar(select(func.count()).select_from(models.ForecastCoverage)), 0)
 
+    def test_sales_page_sorts_and_counts_filtered_orders_before_paging(self):
+        with Session(self.engine) as db:
+            product = db.scalar(select(models.Product).where(models.Product.sku == "COF"))
+
+            def order(day, channel):
+                return models.SalesOrder(
+                    order_date=datetime(2020, 11, day, tzinfo=timezone.utc),
+                    sales_channel=channel,
+                    total_amount=Decimal("2.00"),
+                    items=[models.SalesItem(product_id=product.id, quantity=1,
+                                            unit_price=Decimal("2.00"), line_total=Decimal("2.00"))],
+                )
+
+            first, second, excluded = order(19, "OFFLINE"), order(18, "OFFLINE"), order(20, "ONLINE")
+            db.add_all([first, second, excluded])
+            db.commit()
+            first_id, second_id, product_id = first.id, second.id, product.id
+
+        filters = {"product_id": product_id, "sales_channel": "OFFLINE", "limit": 1}
+        for sort, expected in (("added", [second_id, first_id]), ("date", [first_id, second_id])):
+            for offset, order_id in enumerate(expected):
+                response = self.client.get("/sales/page", params={**filters, "sort": sort, "offset": offset})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["total"], 2)
+                self.assertEqual([item["id"] for item in response.json()["items"]], [order_id])
+
     def test_overlapping_exports_and_changed_invoice(self):
         original_id = self.upload().json()["id"]
         preview_rows = self.client.get(f"/imports/{original_id}/rows").json()["items"]

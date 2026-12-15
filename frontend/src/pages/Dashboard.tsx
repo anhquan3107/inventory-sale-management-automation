@@ -159,7 +159,7 @@ const Dashboard = () => {
           </Box>
 
           <Stack direction='row' spacing={1} useFlexGap flexWrap='wrap' justifyContent='flex-end'>
-            <Button component={Link} to='/historical-sales' size='small'>Historical sales</Button>
+            <Button component={Link} to='/sales?tab=trends' size='small'>Sales trends</Button>
             <Chip label='Window: 7 days' size='small' />
             <Button
               variant='outlined'

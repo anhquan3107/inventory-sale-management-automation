@@ -20,7 +20,7 @@ export default function BusinessAssumptions() {
         <Typography sx={{ mt: 1.5 }}>Sales channel is assumed to be offline (in-store) for all M5 sales.
           M5 does not identify whether customers purchased in-store or online.</Typography>
         <Stack direction='row' spacing={1} useFlexGap flexWrap='wrap' sx={{ mt: 2 }}>
-          <Button component={Link} to='/historical-sales' size='small'>Browse historical sales</Button>
+          <Button component={Link} to='/sales?tab=trends' size='small'>Browse sales trends</Button>
           {user?.role === 'admin' && (
             <Button component={Link} to='/replenishment' size='small'>Open replenishment planning</Button>
           )}

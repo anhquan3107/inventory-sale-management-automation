@@ -24,6 +24,11 @@ class SaleRead(BaseModel):
         from_attributes = True
 
 
+class SalesPage(BaseModel):
+    items: list[SaleRead]
+    total: int
+
+
 class SaleDetailRead(BaseModel):
     id: int
     order_date: datetime

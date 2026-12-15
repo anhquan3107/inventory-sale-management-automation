@@ -36,9 +36,19 @@ export interface SaleDetailRead {
   items: SaleItemRead[]
 }
 
+export interface SalesPage {
+  items: SaleRead[]
+  total: number
+}
+
+export type SalesSort = 'added' | 'date'
+
 export interface ListSalesParams {
   date_from?: string
   date_to?: string
   sales_channel?: string
   product_id?: number
+  sort?: SalesSort
+  limit?: number
+  offset?: number
 }

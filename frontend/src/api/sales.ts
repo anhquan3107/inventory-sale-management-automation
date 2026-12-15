@@ -5,7 +5,7 @@ import type {
   CreateSaleResponse,
   ListSalesParams,
   SaleDetailRead,
-  SaleRead,
+  SalesPage,
 } from '../types/sales'
 
 export const salesApi = {
@@ -14,8 +14,8 @@ export const salesApi = {
     return response.data
   },
 
-  list: async (params: ListSalesParams = {}): Promise<SaleRead[]> => {
-    const response = await axiosInstance.get(API_PATHS.SALES.LIST, { params })
+  listPage: async (params: ListSalesParams, signal: AbortSignal): Promise<SalesPage> => {
+    const response = await axiosInstance.get<SalesPage>(API_PATHS.SALES.PAGE, { params, signal })
     return response.data
   },
 

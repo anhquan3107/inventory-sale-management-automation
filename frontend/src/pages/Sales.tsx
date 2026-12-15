@@ -1,21 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   Alert,
   Box,
   Button,
-  Chip,
   CircularProgress,
   Grid,
   IconButton,
   MenuItem,
   Paper,
   Stack,
+  Tab,
+  Tabs,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
+  TablePagination,
   TableRow,
   TextField,
   Typography,
@@ -23,12 +25,15 @@ import {
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import { salesApi } from '../api/sales'
 import { productsApi } from '../api/products'
+import HistoricalSales from './HistoricalSales'
 import type { ProductResponse } from '../types/product'
 import type {
   CreateSaleItemRequest,
   CreateSaleResponse,
   SaleDetailRead,
-  SaleRead,
+  ListSalesParams,
+  SalesSort,
+  SalesPage as SalesPageResult,
 } from '../types/sales'
 
 const toErrorMessage = (error: unknown): string => {
@@ -47,20 +52,66 @@ const toErrorMessage = (error: unknown): string => {
   return 'Something went wrong. Please try again.'
 }
 
+type SalesTab = 'orders' | 'trends'
+
+function SalesPanel({ tab, active, children }: { tab: SalesTab; active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active)
+
+  useEffect(() => {
+    if (active) setVisited(true)
+  }, [active])
+
+  return (
+    <Box role='tabpanel' id={`sales-panel-${tab}`} aria-labelledby={`sales-tab-${tab}`} hidden={!active}>
+      {(active || visited) && children}
+    </Box>
+  )
+}
+
 const Sales = () => {
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
+  const tab: SalesTab = params.get('tab') === 'trends' ? 'trends' : 'orders'
   const requestedOrder = params.get('orderId') ?? ''
   const number = Number(requestedOrder)
   const initialOrderId = Number.isSafeInteger(number) && number > 0 && /^[0-9]+$/.test(requestedOrder)
     ? requestedOrder : ''
-  return <SalesPage key={initialOrderId} initialOrderId={initialOrderId} />
+
+  function selectTab(value: SalesTab) {
+    const next = new URLSearchParams(params)
+    if (value === 'trends') next.set('tab', 'trends')
+    else next.delete('tab')
+    setParams(next, { preventScrollReset: true })
+  }
+
+  return (
+    <Box sx={{ maxWidth: 1500, mx: 'auto' }}>
+      <Paper elevation={0} sx={{ mb: 3, borderRadius: 3 }}>
+        <Typography component='h1' variant='h5' sx={{ px: 3, pt: 2.5, pb: 0.5 }}>Sales</Typography>
+        <Tabs value={tab} onChange={(_, value: SalesTab) => selectTab(value)}
+          aria-label='Sales views' sx={{ px: { xs: 1, sm: 2 } }}>
+          <Tab value='orders' label='Orders' id='sales-tab-orders' aria-controls='sales-panel-orders' />
+          <Tab value='trends' label='Sales trends' id='sales-tab-trends' aria-controls='sales-panel-trends' />
+        </Tabs>
+      </Paper>
+      <SalesPanel tab='orders' active={tab === 'orders'}>
+        <SalesPage key={initialOrderId} initialOrderId={initialOrderId} active={tab === 'orders'} />
+      </SalesPanel>
+      <SalesPanel tab='trends' active={tab === 'trends'}>
+        <HistoricalSales />
+      </SalesPanel>
+    </Box>
+  )
 }
 
-const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
+const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active: boolean }) => {
   const [products, setProducts] = useState<ProductResponse[]>([])
-  const [sales, setSales] = useState<SaleRead[]>([])
-
-  const [loadingSales, setLoadingSales] = useState(false)
+  const [salesPage, setSalesPage] = useState<SalesPageResult>({ items: [], total: 0 })
+  const [appliedFilters, setAppliedFilters] = useState<ListSalesParams>({})
+  const [page, setPage] = useState(0)
+  const [rowsPerPage, setRowsPerPage] = useState(25)
+  const [salesRevision, setSalesRevision] = useState(0)
+  const [salesError, setSalesError] = useState('')
+  const [loadingSales, setLoadingSales] = useState(true)
   const [creatingSale, setCreatingSale] = useState(false)
   const [lookupLoading, setLookupLoading] = useState(Boolean(initialOrderId))
 
@@ -77,11 +128,7 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
   const [filterDateTo, setFilterDateTo] = useState('')
   const [filterChannel, setFilterChannel] = useState('')
   const [filterProductId, setFilterProductId] = useState('')
-  const [sortBy, setSortBy] = useState('added')
-  const sortedSales = useMemo(
-    () => sortBy === 'added' ? [...sales].sort((first, second) => second.id - first.id) : sales,
-    [sales, sortBy],
-  )
+  const [sortBy, setSortBy] = useState<SalesSort>('added')
 
   const [lookupOrderId, setLookupOrderId] = useState(initialOrderId)
   const [lookupDetail, setLookupDetail] = useState<SaleDetailRead | null>(null)
@@ -101,10 +148,10 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
   }, [initialOrderId])
 
   useEffect(() => {
-    if (initialOrderId && lookupDetail?.id === Number(initialOrderId)) {
+    if (active && initialOrderId && lookupDetail?.id === Number(initialOrderId)) {
       lookupResult.current?.scrollIntoView({ block: 'nearest' })
     }
-  }, [initialOrderId, lookupDetail])
+  }, [active, initialOrderId, lookupDetail])
 
   const productById = useMemo(() => {
     const map = new Map<number, ProductResponse>()
@@ -119,39 +166,33 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
     setSuccessMessage('')
   }
 
-  const loadSales = async (): Promise<void> => {
+  useEffect(() => {
+    const controller = new AbortController()
     setLoadingSales(true)
-    try {
-      const params = {
-        date_from: filterDateFrom ? `${filterDateFrom}T00:00:00` : undefined,
-        date_to: filterDateTo ? `${filterDateTo}T23:59:59` : undefined,
-        sales_channel: filterChannel || undefined,
-        product_id: filterProductId ? Number(filterProductId) : undefined,
-      }
-      const data = await salesApi.list(params)
-      setSales(data)
-    } finally {
-      setLoadingSales(false)
-    }
-  }
+    setSalesError('')
+    salesApi.listPage({
+      ...appliedFilters, sort: sortBy, limit: rowsPerPage, offset: page * rowsPerPage,
+    }, controller.signal).then((data) => {
+      if (controller.signal.aborted) return
+      setSalesPage(data)
+      const lastPage = Math.max(0, Math.ceil(data.total / rowsPerPage) - 1)
+      if (page > lastPage) setPage(lastPage)
+    }).catch((error) => {
+      if (!controller.signal.aborted) setSalesError(toErrorMessage(error))
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoadingSales(false)
+    })
+    return () => controller.abort()
+  }, [appliedFilters, page, rowsPerPage, salesRevision, sortBy])
 
   useEffect(() => {
-    const initialize = async () => {
-      resetMessages()
-      try {
-        const [productsData, salesData] = await Promise.all([
-          productsApi.list(),
-          salesApi.list({}),
-        ])
-
-        setProducts(productsData)
-        setSales(salesData)
-      } catch (error) {
-        setErrorMessage(toErrorMessage(error))
-      }
-    }
-
-    void initialize()
+    let active = true
+    productsApi.list().then((data) => {
+      if (active) setProducts(data)
+    }).catch((error) => {
+      if (active) setErrorMessage(toErrorMessage(error))
+    })
+    return () => { active = false }
   }, [])
 
   const handleProductSelectForItem = (productIdValue: string): void => {
@@ -229,7 +270,8 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
         `Sale created successfully. Order #${response.order_id}, total ${response.total_amount}.`,
       )
       setSaleItems([])
-      await loadSales()
+      setPage(0)
+      setSalesRevision((revision) => revision + 1)
       const detail = await salesApi.getById(response.order_id)
       setLookupOrderId(String(response.order_id))
       setLookupDetail(detail)
@@ -240,13 +282,18 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
     }
   }
 
-  const handleApplyFilters = async (): Promise<void> => {
-    resetMessages()
-    try {
-      await loadSales()
-    } catch (error) {
-      setErrorMessage(toErrorMessage(error))
+  const handleApplyFilters = (): void => {
+    if (filterDateFrom && filterDateTo && filterDateFrom > filterDateTo) {
+      setSalesError('Date From must be on or before Date To.')
+      return
     }
+    setPage(0)
+    setAppliedFilters({
+      date_from: filterDateFrom ? new Date(`${filterDateFrom}T00:00:00`).toISOString() : undefined,
+      date_to: filterDateTo ? new Date(`${filterDateTo}T23:59:59.999`).toISOString() : undefined,
+      sales_channel: filterChannel.trim() || undefined,
+      product_id: filterProductId ? Number(filterProductId) : undefined,
+    })
   }
 
   const handleResetFilters = (): void => {
@@ -254,6 +301,8 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
     setFilterDateTo('')
     setFilterChannel('')
     setFilterProductId('')
+    setPage(0)
+    setAppliedFilters({})
   }
 
   const handleLookupSale = async (): Promise<void> => {
@@ -281,36 +330,6 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
 
   return (
     <Box>
-      <Paper
-        elevation={0}
-        sx={{
-          p: 3,
-          mb: 3,
-          borderRadius: 3,
-          background: 'linear-gradient(180deg, #ffffff 0%, #fbfbfb 100%)',
-        }}
-      >
-        <Stack
-          direction='row'
-          justifyContent='space-between'
-          alignItems='center'
-        >
-          <Box>
-            <Typography variant='h5' sx={{ mb: 0.5 }}>
-              Sales
-            </Typography>
-            <Typography variant='body2' sx={{ color: '#666666' }}>
-              Create orders, track transactions, and review sale history.
-            </Typography>
-          </Box>
-
-          <Stack direction='row' spacing={1}>
-            <Chip label={`Orders: ${sales.length}`} size='small' />
-            <Chip label={`Draft Items: ${saleItems.length}`} size='small' />
-          </Stack>
-        </Stack>
-      </Paper>
-
       <Stack spacing={2} sx={{ mb: 3 }}>
         {errorMessage && <Alert severity='error'>{errorMessage}</Alert>}
         {successMessage && <Alert severity='success'>{successMessage}</Alert>}
@@ -609,7 +628,7 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
 
               <Grid size={{ xs: 12, md: 2 }}>
                 <TextField select label='Sort by' value={sortBy} fullWidth size='small'
-                  onChange={(event) => setSortBy(event.target.value)}>
+                  onChange={(event) => { setSortBy(event.target.value === 'date' ? 'date' : 'added'); setPage(0) }}>
                   <MenuItem value='added'>Recently added</MenuItem>
                   <MenuItem value='date'>Newest sale date</MenuItem>
                 </TextField>
@@ -620,7 +639,7 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
                   <Button
                     variant='contained'
                     fullWidth
-                    onClick={() => void handleApplyFilters()}
+                    onClick={handleApplyFilters}
                   >
                     Apply
                   </Button>
@@ -635,6 +654,9 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
               </Grid>
             </Grid>
 
+            {salesError && <Alert severity='error' sx={{ mb: 2 }} action={
+              <Button color='inherit' size='small' onClick={() => setSalesRevision((revision) => revision + 1)}>Retry</Button>
+            }>{salesError}</Alert>}
             {loadingSales ? (
               <Stack direction='row' justifyContent='center' sx={{ py: 4 }}>
                 <CircularProgress size={24} />
@@ -653,14 +675,14 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {sales.length === 0 ? (
+                    {salesPage.items.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={4} sx={{ color: '#888888' }}>
                           No sales found.
                         </TableCell>
                       </TableRow>
                     ) : (
-                      sortedSales.map((sale) => (
+                      salesPage.items.map((sale) => (
                         <TableRow key={sale.id} hover>
                           <TableCell>{sale.id}</TableCell>
                           <TableCell>
@@ -677,6 +699,13 @@ const SalesPage = ({ initialOrderId }: { initialOrderId: string }) => {
                 </Table>
               </TableContainer>
             )}
+            <TablePagination component='div' count={salesPage.total}
+              page={Math.min(page, Math.max(0, Math.ceil(salesPage.total / rowsPerPage) - 1))}
+              rowsPerPage={rowsPerPage} rowsPerPageOptions={[10, 25, 50, 100]}
+              labelRowsPerPage='Orders per page' disabled={loadingSales}
+              onPageChange={(_, nextPage) => setPage(nextPage)}
+              onRowsPerPageChange={(event) => { setRowsPerPage(Number(event.target.value)); setPage(0) }}
+              sx={{ '& .MuiTablePagination-toolbar': { px: 0, flexWrap: 'wrap' } }} />
           </Paper>
         </Grid>
       </Grid>
