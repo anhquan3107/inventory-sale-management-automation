@@ -23,7 +23,6 @@ from models.user import User
 from routers.decisions import router as decisions_router
 from routers.forecast import router as forecast_router
 from utils.security.bearer import require_auth
-from utils.scripts.seed_demo_sales import seed_demo_sales
 
 
 def weekly_history(count=80):
@@ -128,8 +127,7 @@ class XGBoostTests(unittest.TestCase):
 
 class XGBoostPersistenceTests(DatabaseFixture):
     def test_forced_xgboost_winner_refits_saves_and_drives_dss(self):
-        seeded = seed_demo_sales(self.db, days=728)
-        pid = seeded["product_ids"][0]
+        pid = self.forecast_product(days=728)
         stock = self.db.scalar(select(Inventory).where(Inventory.product_id == pid))
         stock_before = stock.quantity_on_hand
         self.db.add(User(id=1, username="xgb-admin", email="xgb@example.invalid", password_hash="unused",

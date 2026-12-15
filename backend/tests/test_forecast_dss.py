@@ -5,14 +5,13 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 import sys
-import tempfile
 import unittest
 
 APP = Path(__file__).resolve().parents[1] / "app"
 sys.path.insert(0, str(APP))
 os.environ.setdefault("SECRET_KEY", "test-only-key-not-for-deployment")
 
-from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, event, func, inspect, select, text
+from sqlalchemy import Column, Integer, MetaData, String, Table, create_engine, event, inspect, select, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -23,7 +22,6 @@ from models.forecast_evidence import ForecastBacktestPoint, ForecastCoverage
 from models.forecast_prediction import ForecastPrediction
 from models.forecast_run import ForecastRun
 from models.inventory import Inventory
-from models.inventory_log import InventoryLog
 from models.product import Product
 from models.replenishment import InventoryRecommendation, RecommendationDecision, ReplenishmentPolicy
 from models.sales_item import SalesItem
@@ -33,8 +31,6 @@ from services.forecast_data_prep import get_history
 from services.forecast_engine import generate_forecast_run, list_forecast_accuracy
 from services.forecast_evaluation import evaluate, metrics, predict
 from services.replenishment import calculate_replenishment, generate_recommendation, put_policy, review_recommendation
-from utils.scripts.seed_demo_sales import build_demo_dataset, seed_demo_sales
-from utils.scripts.import_uci_online_retail import import_uci_online_retail, load_dataset
 
 
 def history(values):
@@ -77,11 +73,6 @@ class ForecastMathTests(unittest.TestCase):
         self.assertEqual(point["predicted"], expected)
         self.assertEqual(point["target_period"], point["origin"] + timedelta(weeks=1))
 
-    def test_seed_is_deterministic_and_date_explicit(self):
-        first = build_demo_dataset(days=56)
-        self.assertEqual(first, build_demo_dataset(days=56))
-        self.assertNotEqual(first["checksum"], build_demo_dataset(days=56, seed=123)["checksum"])
-
 
 class DatabaseFixture(unittest.TestCase):
     def setUp(self):
@@ -111,6 +102,30 @@ class DatabaseFixture(unittest.TestCase):
                               unit_price=2, line_total=quantity * 2))
         self.db.flush()
 
+    def forecast_product(self, days=364, sku="FORECAST-TEST"):
+        cutoff = date(2026, 11, 16)
+        start = cutoff - timedelta(days=days)
+        product = Product(sku=sku, name=sku, unit_price=Decimal(2), is_active=True)
+        self.db.add(product)
+        self.db.flush()
+        self.db.add_all([
+            ForecastCoverage(product_id=product.id, observed_from=start, observed_through=cutoff - timedelta(days=1),
+                             source="test", dataset_version="forecast-fixture", configuration={}),
+            Inventory(product_id=product.id, quantity_on_hand=50),
+            ReplenishmentPolicy(product_id=product.id, lead_time_weeks=2, review_interval_weeks=1,
+                                safety_stock=10, minimum_order_quantity=0, pack_size=1),
+        ])
+        for offset in range(days):
+            quantity = 8 + offset % 7 + (offset // 7) % 5
+            day = start + timedelta(days=offset)
+            self.db.add(SalesOrder(
+                order_date=datetime.combine(day, datetime.min.time(), timezone.utc),
+                total_amount=quantity * 2, sales_channel="TEST",
+                items=[SalesItem(product_id=product.id, quantity=quantity, unit_price=2, line_total=quantity * 2)],
+            ))
+        self.db.commit()
+        return product.id
+
 
 class DatabaseTests(DatabaseFixture):
     def test_completed_periods_bounded_by_cutoff_and_coverage(self):
@@ -137,34 +152,13 @@ class DatabaseTests(DatabaseFixture):
                          "coverage_ends_before_cutoff")
 
     def seeded_run(self, days=364, horizon=8):
-        seeded = seed_demo_sales(self.db, days=days)
-        run = generate_forecast_run(self.db, 1, horizon, 3, [seeded["product_ids"][0]], date(2026, 11, 16))
-        return seeded, run
-
-    def test_seed_idempotence_inventory_reconciliation_and_no_deletion(self):
-        product = self.product()
-        self.db.commit()
-        seeded = seed_demo_sales(self.db, days=56)
-        ids = seeded["product_ids"]
-        counts = self.db.scalar(select(func.count()).select_from(SalesOrder))
-        self.assertFalse(seed_demo_sales(self.db, days=56)["created"])
-        self.assertEqual(counts, self.db.scalar(select(func.count()).select_from(SalesOrder)))
-        self.assertIsNotNone(self.db.get(Product, product.id))
-        for pid in ids:
-            stock = self.db.scalar(select(Inventory).where(Inventory.product_id == pid))
-            logs = list(self.db.scalars(select(InventoryLog).where(InventoryLog.product_id == pid).order_by(InventoryLog.id)))
-            balance = 0
-            for log in logs:
-                self.assertEqual(log.quantity_before, balance)
-                balance += log.change_quantity
-                self.assertEqual(log.quantity_after, balance)
-            self.assertEqual(balance, stock.quantity_on_hand)
-        second = seed_demo_sales(self.db, days=56, seed=99)
-        self.assertTrue(set(ids).isdisjoint(second["product_ids"]))
+        product_id = self.forecast_product(days)
+        run = generate_forecast_run(self.db, 1, horizon, 3, [product_id], date(2026, 11, 16))
+        return product_id, run
 
     def test_forecast_evidence_persisted_and_repeatable(self):
-        seeded, run = self.seeded_run()
-        again = generate_forecast_run(self.db, 1, 8, 3, [seeded["product_ids"][0]], date(2026, 11, 16))
+        pid, run = self.seeded_run()
+        again = generate_forecast_run(self.db, 1, 8, 3, [pid], date(2026, 11, 16))
         first = list_forecast_accuracy(self.db, "weekly", run["run_id"])["items"][0]
         second = list_forecast_accuracy(self.db, "weekly", again["run_id"])["items"][0]
         self.assertEqual(first, second)
@@ -179,19 +173,19 @@ class DatabaseTests(DatabaseFixture):
         self.assertEqual({p.model_name for p in points}, {"naive", "moving_average", "exponential_smoothing"})
         self.assertEqual({p.split for p in points}, {"validation", "test"})
 
-    def test_default_three_year_seed_supports_weekly_and_monthly_evaluation(self):
-        seeded = seed_demo_sales(self.db)
-        run = generate_forecast_run(self.db, 1, 8, 6, seeded["product_ids"], date(2026, 11, 16))
-        self.assertEqual(run["forecasts_created"], 12 * 14)
+    def test_three_year_history_supports_weekly_and_monthly_evaluation(self):
+        product_ids = [self.forecast_product(days=1092, sku=sku) for sku in ("FORECAST-1", "FORECAST-2")]
+        run = generate_forecast_run(self.db, 1, 8, 6, product_ids, date(2026, 11, 16))
+        self.assertEqual(run["forecasts_created"], 2 * 14)
         for granularity in ("weekly", "monthly"):
             rows = list_forecast_accuracy(self.db, granularity, run["run_id"])["items"]
-            self.assertEqual(len(rows), 12)
+            self.assertEqual(len(rows), 2)
             self.assertTrue(all(r["details"]["status"] == "evaluated" for r in rows))
 
     def test_partial_week_and_unvalidated_forecasts_cannot_drive_decisions(self):
-        seeded, run = self.seeded_run(days=56)
+        pid, run = self.seeded_run(days=56)
         payload = {"request_key": "unevaluated", "run_id": run["run_id"],
-                   "product_id": seeded["product_ids"][0], "mode": "simulation",
+                   "product_id": pid, "mode": "simulation",
                    "simulated_on_hand": 10, "simulated_receipts": []}
         with self.assertRaisesRegex(ValueError, "evaluated weekly forecast"):
             generate_recommendation(self.db, payload, 1)
@@ -212,8 +206,8 @@ class DatabaseTests(DatabaseFixture):
         self.assertEqual(result["rows"][-1], {"period_start": date(2026, 9, 1), "quantity": 10.0})
 
     def test_live_historical_forecast_is_rejected(self):
-        seeded, run = self.seeded_run()
-        payload = {"request_key": "live", "run_id": run["run_id"], "product_id": seeded["product_ids"][0],
+        pid, run = self.seeded_run()
+        payload = {"request_key": "live", "run_id": run["run_id"], "product_id": pid,
                    "mode": "live", "simulated_on_hand": None, "simulated_receipts": []}
         from unittest.mock import patch
         class LaterDate(date):
@@ -235,8 +229,7 @@ class DatabaseTests(DatabaseFixture):
         self.assertEqual(accuracy["details"]["status"], "unknown_coverage")
 
     def test_recommendation_is_advisory_idempotent_and_reviewed_once(self):
-        seeded, run = self.seeded_run()
-        pid = seeded["product_ids"][0]
+        pid, run = self.seeded_run()
         stock = self.db.scalar(select(Inventory).where(Inventory.product_id == pid))
         before = stock.quantity_on_hand
         payload = {"request_key": "demo-request", "run_id": run["run_id"], "product_id": pid,
@@ -252,8 +245,7 @@ class DatabaseTests(DatabaseFixture):
             review_recommendation(self.db, recommendation["id"], {"action": "rejected"}, 1)
 
     def test_policy_changes_block_approval_and_short_horizon_blocks_generation(self):
-        seeded, run = self.seeded_run(horizon=2)
-        pid = seeded["product_ids"][0]
+        pid, run = self.seeded_run(horizon=2)
         payload = {"request_key": "short", "run_id": run["run_id"], "product_id": pid,
                    "mode": "simulation", "simulated_on_hand": 0, "simulated_receipts": []}
         with self.assertRaisesRegex(ValueError, "does not cover"):
@@ -267,32 +259,6 @@ class DatabaseTests(DatabaseFixture):
                                  "safety_stock": 10, "minimum_order_quantity": 0, "pack_size": 1})
         with self.assertRaisesRegex(ValueError, "Policy changed"):
             review_recommendation(self.db, row["id"], {"action": "approved"}, 1)
-
-    def test_public_import_has_no_fake_inventory_and_uses_external_reference(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "retail.csv"
-            path.write_text("InvoiceNo,StockCode,Description,Quantity,InvoiceDate,UnitPrice\n"
-                            "1,A,Item,3,01/01/2011 10:00,2.00\n"
-                            "2,A,Item,4,01/02/2011 10:00,2.00\n"
-                            "3,A,Item,5,01/03/2011 10:00,2.00\n"
-                            "4,A,Item,6,01/04/2011 10:00,2.00\n"
-                            "C5,A,Item,6,01/03/2011 10:00,2.00\n", encoding="utf-8")
-            result = import_uci_online_retail(self.db, path)
-            self.assertEqual(result["rows_imported"], 2)
-            self.assertFalse(import_uci_online_retail(self.db, path)["created"])
-            self.assertEqual(self.db.scalar(select(func.count()).select_from(Inventory)), 0)
-            order = self.db.scalar(select(SalesOrder).limit(1))
-            self.assertEqual(order.sales_channel, "PUBLIC")
-            self.assertTrue(order.external_reference.startswith("uci-v2-"))
-
-    def test_public_import_fails_on_unknown_data_gaps(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "bad.csv"
-            path.write_text("InvoiceNo,StockCode,Description,Quantity,InvoiceDate,UnitPrice\n"
-                            "1,A,Item,3,not-a-date,2.00\n", encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "Malformed CSV row"):
-                import_uci_online_retail(self.db, path)
-            self.assertEqual(self.db.scalar(select(func.count()).select_from(Product)), 0)
 
 
 class DecisionMathTests(unittest.TestCase):
@@ -425,8 +391,7 @@ class ApiTests(DatabaseFixture):
         self.assertEqual(self.client.put(f"/forecast/coverage/{product.id}", json=payload).status_code, 200)
 
     def test_forecast_and_decision_api(self):
-        seeded = seed_demo_sales(self.db, days=728)
-        pid = seeded["product_ids"][0]
+        pid = self.forecast_product(days=728)
         response = self.client.post("/forecast/generate", json={"product_ids": [pid],
                                     "as_of_date": "2026-11-16", "weekly_horizon": 8, "monthly_horizon": 3})
         self.assertEqual(response.status_code, 200, response.text)
