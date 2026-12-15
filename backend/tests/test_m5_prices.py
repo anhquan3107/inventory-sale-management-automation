@@ -12,16 +12,15 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select
 from database.dependencies import get_db
-from models.daily_demand import DailyDemand
 from models.forecast_accuracy import ForecastAccuracy
 from models.forecast_evidence import ForecastCoverage, ForecastBacktestPoint
 from models.forecast_run import ForecastRun
 from models.inventory import Inventory
-from models.m5_price import M5Price
 from models.product import Product
 from models.sales_order import SalesOrder
+from models.sales_item import SalesItem
 from models.user import User
 from routers.forecast import router
 from services.forecast_data_prep import get_history
@@ -58,31 +57,34 @@ class M5PriceTests(DatabaseFixture):
     def load(self):
         return load_m5(self.path, products=1, with_prices=True)
 
+    def test_sales_import_uses_original_tables_and_handles_retries(self):
+        from services.historical_sales import historical_products, historical_sales
+        dataset = self.load()
+        first = import_m5(self.db, dataset)
+        self.assertEqual(first["orders_created"], self.days)
+        self.assertEqual(import_m5(self.db, dataset)["orders_created"], 0)
+        self.assertFalse(inspect(self.db.connection()).has_table("m5_prices"))
+        self.assertFalse(inspect(self.db.connection()).has_table("daily_demand"))
+        self.assertEqual(historical_products(self.db)[0]["daily_records"], self.days)
+        page = historical_sales(self.db, None, None, None, "weekly", 2, 0)
+        self.assertEqual(page["summary"]["total_units"], first["units"])
+        history = get_history(self.db, first["product_ids"][0], "weekly", self.start + timedelta(days=700))
+        self.assertEqual(history["status"], "ready")
+        self.assertIsNotNone(history["rows"][-1]["unit_price"])
+
     def history(self):
         result = import_m5(self.db, self.load())
-        cutoff = date.fromisoformat(result["forecast_request"]["as_of_date"])
+        cutoff = self.start + timedelta(days=self.days - 2)
         return result, get_history(self.db, result["product_ids"][0], "weekly", cutoff)["rows"]
 
-    def test_price_import_is_versioned_exact_and_idempotent(self):
-        old = import_m5(self.db, load_m5(self.path, products=1))
+    def test_price_import_rejects_changed_sales_line(self):
         dataset = self.load()
-        result = import_m5(self.db, dataset)
-        self.assertTrue(result["dataset_version"].startswith("m5-v2-"))
-        self.assertNotEqual(result["product_ids"], old["product_ids"])
-        self.assertIn("sell_prices.csv", dataset["configuration"]["files"])
-        self.assertEqual(result["price_records"], len(self.prices))
-        self.assertFalse(import_m5(self.db, self.load())["created"])
-        self.assertEqual(self.db.scalar(select(func.count(M5Price.product_id))), len(self.prices))
-        self.assertEqual(self.db.scalar(select(func.count(Inventory.id))), 0)
-        self.assertEqual(self.db.scalar(select(func.count(SalesOrder.id))), 0)
-        pid = result["product_ids"][0]
-        record = self.db.get(M5Price, (pid, 10000))
-        self.assertEqual(record.week_start, self.start)
-        self.assertEqual(record.week_end, self.start + timedelta(days=6))
-        self.assertEqual(record.sell_price, Decimal("10.2500"))
-        record.sell_price += 1
+        import_m5(self.db, dataset)
+        line = self.db.scalar(select(SalesItem).order_by(SalesItem.id))
+        self.assertEqual(line.unit_price, Decimal("10.25"))
+        line.unit_price += 1
         self.db.commit()
-        with self.assertRaisesRegex(ValueError, "price history"):
+        with self.assertRaisesRegex(ValueError, "Existing sales differ"):
             import_m5(self.db, dataset)
 
     def test_completed_price_weeks_and_cutoff_are_enforced(self):
@@ -91,9 +93,10 @@ class M5PriceTests(DatabaseFixture):
         self.assertEqual(rows[0]["price_known_through"], "2014-01-10")
         self.assertEqual(rows[0]["unit_price"], 10.25)
         self.assertTrue(all(date.fromisoformat(row["price_known_through"]) < row["period_start"] + timedelta(weeks=1) for row in rows))
-        cutoff = date.fromisoformat(result["forecast_request"]["as_of_date"])
-        for price in self.db.scalars(select(M5Price).where(M5Price.week_end >= cutoff)):
-            price.sell_price = Decimal("999.99")
+        cutoff = self.start + timedelta(days=self.days - 2)
+        for line in self.db.scalars(select(SalesItem).join(SalesOrder).where(
+                SalesOrder.external_reference >= f"M5/CA_1/{cutoff}")):
+            line.unit_price = Decimal("999.99")
         self.db.commit()
         self.assertEqual(get_history(self.db, result["product_ids"][0], "weekly", cutoff)["rows"], rows)
 
@@ -149,7 +152,7 @@ class M5PriceTests(DatabaseFixture):
         self.assertEqual(set(before["comparison"]), {"naive", "moving_average", "exponential_smoothing", "xgboost"})
         self.assertEqual(before["candidate_status"]["xgboost_price"]["reason"], "disabled_by_configuration")
         pid = result["product_ids"][0]
-        run = generate_forecast_run(self.db, 1, 8, 6, [pid], date.fromisoformat(result["forecast_request"]["as_of_date"]))
+        run = generate_forecast_run(self.db, 1, 8, 6, [pid], self.start + timedelta(days=self.days - 2))
         saved = self.db.scalar(select(ForecastRun).where(ForecastRun.run_id == run["run_id"]))
         self.assertFalse(saved.settings["price_features_enabled"])
         self.assertEqual(len(saved.settings["xgboost"]["features"]), 10)
@@ -189,7 +192,7 @@ class M5PriceTests(DatabaseFixture):
                 evaluated["test_metrics"] = evaluated["comparison"]["xgboost_price"]["test"]["overall"]
             return evaluated
         with patch("services.forecast_engine.evaluate", side_effect=select_price):
-            run = generate_forecast_run(self.db, 1, 8, 6, [pid], date.fromisoformat(result["forecast_request"]["as_of_date"]))
+            run = generate_forecast_run(self.db, 1, 8, 6, [pid], self.start + timedelta(days=self.days - 2))
         weekly = list_forecast_accuracy(self.db, "weekly", run["run_id"])["items"][0]
         self.assertEqual(weekly["selected_model"], "xgboost_price")
         self.assertIn("unit_price", weekly["details"]["history"][0])
@@ -205,10 +208,9 @@ class M5PriceTests(DatabaseFixture):
         with TestClient(app) as client:
             response = client.get("/forecast/price-history", params={"product_id": pid, "limit": 1})
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()["total"], len(self.prices))
-            self.assertEqual(response.json()["items"][0]["sell_price"], "10.2500")
+            self.assertEqual(response.json()["total"], self.days // 7)
+            self.assertEqual(response.json()["items"][0]["sell_price"], "10.25")
             self.assertFalse(response.json()["used_in_forecast_models"])
-            self.assertIsNotNone(response.json()["catalog_price_week_end"])
             self.assertEqual(client.get("/forecast/price-history", params={"product_id": 999999}).status_code, 404)
             self.assertEqual(client.get("/forecast/price-history", params={"product_id": pid, "offset": len(self.prices)}).json()["items"], [])
 
@@ -218,16 +220,15 @@ class M5PriceTests(DatabaseFixture):
         migration = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(migration)
         pid = self.product().id
-        self.db.add(DailyDemand(product_id=pid, day=self.start, quantity=10))
+        self.sale(pid, self.start, 10)
         self.db.commit()
         self.db.close()
         with self.engine.begin() as connection:
-            M5Price.__table__.drop(connection)
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
-                self.assertEqual(connection.execute(select(DailyDemand.quantity)).scalar(), 10)
+                self.assertEqual(connection.execute(select(SalesItem.quantity)).scalar(), 10)
                 migration.downgrade()
-                self.assertEqual(connection.execute(select(DailyDemand.quantity)).scalar(), 10)
+                self.assertEqual(connection.execute(select(SalesItem.quantity)).scalar(), 10)
         output = StringIO()
         with Operations.context(MigrationContext.configure(dialect_name="postgresql", opts={"as_sql": True, "output_buffer": output})):
             migration.upgrade()

@@ -6,3 +6,4 @@ class InventoryLogType(str, Enum):
     RESTOCK = "RESTOCK"
     ADJUSTMENT = "ADJUSTMENT"
     RETURN = "RETURN"
+    M5_REPLAY = "M5_REPLAY"

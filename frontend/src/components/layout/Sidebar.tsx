@@ -20,12 +20,14 @@ import {
   LocalShippingOutlined,
   FileUpload as ImportsIcon,
   HistoryOutlined,
+  MenuBookOutlined,
 } from '@mui/icons-material'
 import { Link, useLocation } from 'react-router-dom'
 import { useTheme } from '@mui/material/styles'
 import { useAuth } from '../../hooks/use-auth'
 
 const navItems = [
+  { label: 'Business assumptions', path: '/business-assumptions', icon: <MenuBookOutlined /> },
   { label: 'Dashboard', path: '/dashboard', icon: <DashboardIcon /> },
   { label: 'Historical sales', path: '/historical-sales', icon: <HistoryOutlined /> },
   { label: 'Sales orders', path: '/sales', icon: <SalesIcon /> },

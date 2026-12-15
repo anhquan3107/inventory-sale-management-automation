@@ -18,12 +18,12 @@ export const forecastApi = {
       confirms_complete_sales: true,
     })).data
   },
-  async generateForecast(productId: number, reviewDate: string, protectionWeeks: number) {
-    const { data } = await axios.post<ForecastRun>(FORECAST.GENERATE, {
-      product_ids: [productId],
+  async generateForecast(productIds: number[], reviewDate: string, weeklyHorizon: number) {
+    const { data } = await axios.post<ForecastRun & { total_products: number; unavailable_series: number }>(FORECAST.GENERATE, {
+      product_ids: productIds,
       as_of_date: reviewDate,
-      weekly_horizon: protectionWeeks,
+      weekly_horizon: weeklyHorizon,
     })
-    return data.run_id
+    return data
   },
 }

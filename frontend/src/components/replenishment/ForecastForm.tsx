@@ -1,14 +1,21 @@
 import { useState, type FormEvent } from 'react'
-import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material'
-import type { SalesCoverage, WeeklyForecast } from '../../types/replenishment'
+import { Alert, Autocomplete, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material'
+import type { ProductResponse } from '../../types/product'
+import type { ReplenishmentPolicy, SalesCoverage, WeeklyForecast } from '../../types/replenishment'
 import { decisionApi } from '../../api/decision'
 import { forecastApi } from '../../api/forecast'
 import { apiErrorMessage } from '../../api/errors'
 import { addDays, formatDay, formatQuantity, isMonday, lastMonday, modelLabel, todayUtc, weekLabel } from '../../utils/format'
+import { hasM5StockCoverage, m5StockDate } from '../../utils/m5-scenario'
 import CoverageDialog from './CoverageDialog'
 
 interface Props {
   productId: number
+  products: ProductResponse[]
+  policies: ReplenishmentPolicy[]
+  salesCoverage: SalesCoverage[]
+  savedRunId?: string
+  onRunSaved: (productIds: number[], id: string) => void
   protectionWeeks?: number
   policyDirty: boolean
   coverage?: SalesCoverage
@@ -17,31 +24,52 @@ interface Props {
   onForecast: (forecast: WeeklyForecast | null) => void
 }
 
-export default function ForecastForm({ productId, protectionWeeks, policyDirty, coverage, forecast, onCoverage, onForecast }: Props) {
+export default function ForecastForm({
+  productId, products, policies, salesCoverage, savedRunId, onRunSaved,
+  protectionWeeks, policyDirty, coverage, forecast, onCoverage, onForecast,
+}: Props) {
   const today = todayUtc()
-  const [date, setDate] = useState(() => {
-    const latestCovered = coverage ? addDays(coverage.observed_through, 1) : today
-    return lastMonday(latestCovered < today ? latestCovered : today)
-  })
-  const [runId, setRunId] = useState('')
+  const latestCovered = coverage ? addDays(coverage.observed_through, 1) : today
+  const latestReview = lastMonday(latestCovered < today ? latestCovered : today)
+  const [date, setDate] = useState(hasM5StockCoverage(coverage) ? m5StockDate : latestReview)
+  const [runId, setRunId] = useState(savedRunId ?? '')
+  const [selectedProducts, setSelectedProducts] = useState<ProductResponse[]>([])
+  const [savedRun, setSavedRun] = useState<{ products: number; unavailable: number; includesPlanningProduct: boolean } | null>(null)
   const [busy, setBusy] = useState<'generate' | 'load' | null>(null)
   const [error, setError] = useState('')
   const [coverageOpen, setCoverageOpen] = useState(false)
   const monday = isMonday(date) && date <= today
-  const covered = !!(coverage && monday && coverage.observed_from < date
-    && coverage.observed_through >= addDays(date, -1))
+  const previousSunday = monday ? addDays(date, -1) : ''
+  const coveredProducts = new Set(salesCoverage.filter((item) => monday
+    && item.observed_from < date && item.observed_through >= previousSunday).map((item) => item.product_id))
+  const planningProduct = products.find((item) => item.id === productId)
+  const productIds = selectedProducts.length ? selectedProducts.map((item) => item.id) : [productId]
+  const includesPlanningProduct = productIds.includes(productId)
+  const allCovered = productIds.every((id) => coveredProducts.has(id))
+  const canGenerate = allCovered && (!includesPlanningProduct || (!!protectionWeeks && !policyDirty))
+  const selectedPolicies = policies.filter((policy) => productIds.includes(policy.product_id))
+  const weeklyHorizon = selectedPolicies.length
+    ? Math.max(...selectedPolicies.map((policy) => policy.lead_time_weeks + policy.review_interval_weeks))
+    : 8
   const issue = forecast?.eligibility.reason
 
   async function run(action: 'generate' | 'load') {
-    if (busy || (action === 'generate' && (!protectionWeeks || policyDirty || !covered))) return
+    if (busy || (action === 'generate' && !canGenerate)) return
     setBusy(action)
     setError('')
     onForecast(null)
     let createdRunId: string | undefined
     try {
-      if (action === 'generate' && protectionWeeks) {
-        createdRunId = await forecastApi.generateForecast(productId, date, protectionWeeks)
-        setRunId(createdRunId)
+      if (action === 'generate') {
+        setSavedRun(null)
+        const result = await forecastApi.generateForecast(productIds, date, weeklyHorizon)
+        createdRunId = result.run_id
+        setRunId(result.run_id)
+        onRunSaved(productIds, result.run_id)
+        if (result.total_products > 1 || !includesPlanningProduct) {
+          setSavedRun({ products: result.total_products, unavailable: result.unavailable_series, includesPlanningProduct })
+        }
+        if (!includesPlanningProduct) return
       }
       const result = await decisionApi.weeklyForecast(productId, createdRunId ?? (runId.trim() || undefined))
       onForecast(result)
@@ -95,17 +123,36 @@ export default function ForecastForm({ productId, protectionWeeks, policyDirty, 
             }}
             disabled={!!busy}
             error={!!date && !monday}
-            helperText={monday ? 'Monday review' : 'Choose a Monday on or before today'}
+            helperText={date === m5StockDate && hasM5StockCoverage(coverage)
+              ? 'Review date for the saved M5 stock simulation.'
+              : coverage?.source === 'm5'
+              ? `Latest M5 review date: ${formatDay(latestReview)}. Uses sales through the preceding Sunday.`
+              : monday ? 'Monday review' : 'Choose a Monday on or before today'}
             slotProps={{ inputLabel: { shrink: true }, htmlInput: { max: today } }}
           />
-          <Button type='submit' variant='outlined' loading={busy === 'generate'}
-            disabled={!!busy || !protectionWeeks || policyDirty || !covered}>
-            Generate forecast
+          {products.length > 1 && (
+            <Stack spacing={0.5} alignItems='flex-start'>
+              <Autocomplete multiple fullWidth size='small' disabled={!!busy}
+                options={products} value={selectedProducts} onChange={(_, selected) => setSelectedProducts(selected)}
+                getOptionKey={(item) => item.id} getOptionLabel={(item) => `${item.name} · ${item.sku}`}
+                getOptionDisabled={(item) => !coveredProducts.has(item.id)}
+                isOptionEqualToValue={(option, value) => option.id === value.id}
+                renderInput={(params) => <TextField {...params} label='Forecast products'
+                  helperText={selectedProducts.length ? 'Only the selected products will be forecast.'
+                    : `Leave blank to forecast only ${planningProduct?.name ?? 'the planning product'}.`} />} />
+              <Button type='button' size='small' disabled={!!busy || coveredProducts.size === 0}
+                onClick={() => setSelectedProducts(products.filter((item) => coveredProducts.has(item.id)))}>
+                Include all covered products
+              </Button>
+            </Stack>
+          )}
+          <Button type='submit' variant='outlined' loading={busy === 'generate'} disabled={!!busy || !canGenerate}>
+            {productIds.length > 1 ? `Generate forecasts for ${productIds.length} products` : 'Generate forecast for 1 product'}
           </Button>
         </Stack>
 
-        {coverage && monday && !covered && (
-          <Alert severity='warning'>Use a Monday covered through the preceding Sunday, or update sales coverage.</Alert>
+        {coverage && monday && !allCovered && (
+          <Alert severity='warning'>Choose a Monday with sales coverage for every selected product, or remove products without coverage for this date.</Alert>
         )}
 
         <Box component='details' sx={{ pt: 1.5, borderTop: 1, borderColor: 'divider' }}>
@@ -121,6 +168,15 @@ export default function ForecastForm({ productId, protectionWeeks, policyDirty, 
         </Box>
 
         {error && <Alert severity='error'>{error}</Alert>}
+        {savedRun && (
+          <Alert severity={savedRun.unavailable ? 'warning' : 'success'}>
+            Forecast saved for {savedRun.products} {savedRun.products === 1 ? 'product' : 'products'}.
+            {savedRun.unavailable > 0 && ` Forecasts were unavailable for ${savedRun.unavailable} weekly or monthly series.`}
+            {' '}{savedRun.includesPlanningProduct
+              ? 'Switch planning products and choose Load forecast to view another product from this run.'
+              : 'Choose a product from this run as the Planning product, then select Load forecast.'}
+          </Alert>
+        )}
         {issue && <Alert severity='warning'>{issue}</Alert>}
         {forecast && !issue && forecast.accuracy && (
           <Alert severity='success' role='status'>

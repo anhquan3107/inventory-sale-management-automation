@@ -33,8 +33,8 @@ class M5ResetTests(unittest.TestCase):
         with patch("utils.scripts.reset_to_m5.import_m5", return_value={"created": True}) as importer:
             result = reset_to_m5(db, {"version": "test"})
         statement = str(db.execute.call_args_list[0].args[0])
-        self.assertIn('"daily_demand"', statement)
-        self.assertIn('"m5_prices"', statement)
+        self.assertNotIn('"daily_demand"', statement)
+        self.assertNotIn('"m5_prices"', statement)
         self.assertIn("RESTART IDENTITY", statement)
         self.assertNotIn('"users"', statement)
         self.assertNotIn("alembic_version", statement)

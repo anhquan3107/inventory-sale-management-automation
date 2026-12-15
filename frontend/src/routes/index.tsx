@@ -10,12 +10,12 @@ export default function AppRoutes() {
     // Default redirect
     {
       path: '/',
-      element: <Navigate to='/dashboard' replace />,
+      element: <Navigate to='/business-assumptions' replace />,
     },
     // 404 fallback
     {
       path: '*',
-      element: <Navigate to='/dashboard' replace />,
+      element: <Navigate to='/business-assumptions' replace />,
     },
   ])
 

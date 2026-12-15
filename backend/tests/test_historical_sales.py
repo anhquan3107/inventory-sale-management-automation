@@ -7,7 +7,6 @@ from sqlalchemy import func, select
 
 from test_forecast_dss import DatabaseFixture
 from database.dependencies import get_db
-from models.daily_demand import DailyDemand
 from models.forecast_evidence import ForecastCoverage
 from models.inventory import Inventory
 from models.inventory_log import InventoryLog
@@ -28,14 +27,18 @@ class HistoricalSalesTests(DatabaseFixture):
         start = date(2024, 12, 29)
         for product in (self.first, self.second, self.non_m5):
             self.db.add(ForecastCoverage(product_id=product.id, observed_from=start,
-                observed_through=start + timedelta(days=8), source="m5" if product != self.non_m5 else "synthetic",
-                dataset_version="test-v1", configuration={"store_id": "CA_1", "item_id": product.sku}))
-        self.db.add_all([DailyDemand(product_id=self.first.id, day=start + timedelta(days=i), quantity=i)
-                         for i in range(9)])
-        self.db.add(DailyDemand(product_id=self.second.id, day=start, quantity=50))
-        self.db.add(DailyDemand(product_id=self.non_m5.id, day=start, quantity=1000))
+                observed_through=start + timedelta(days=0 if product == self.second else 8), source="m5" if product != self.non_m5 else "synthetic",
+                dataset_version="test-v1", configuration={"store_id": "CA_1", "item_id": product.sku, "history_store": "sales_items"}))
+        for offset in range(1, 9):
+            self.sale(self.first.id, start + timedelta(days=offset), offset)
+        self.sale(self.second.id, start, 50)
+        self.sale(self.non_m5.id, start, 1000)
+        for order in self.db.scalars(select(SalesOrder)):
+            order.sales_channel = "OFFLINE"
+            order.external_reference = f"M5/CA_1/test-{order.id}"
         self.db.add(Inventory(product_id=self.first.id, quantity_on_hand=77))
         self.sale(self.first.id, start, 999)
+        self.db.scalar(select(SalesOrder).order_by(SalesOrder.id.desc())).sales_channel = "OFFLINE"
         self.db.commit()
         app = FastAPI()
         app.include_router(router)
@@ -118,7 +121,7 @@ class HistoricalSalesTests(DatabaseFixture):
         for granularity in ("daily", "weekly", "monthly"):
             self.get(granularity=granularity)
         self.assertEqual(self.db.scalar(select(Inventory.quantity_on_hand)), 77)
-        self.assertEqual(self.db.scalar(select(func.count()).select_from(SalesOrder)), 1)
+        self.assertEqual(self.db.scalar(select(func.count()).select_from(SalesOrder)), 11)
         self.assertEqual(self.db.scalar(select(func.count()).select_from(InventoryLog)), 0)
         self.assertEqual(self.client.post("/historical-sales", json={}).status_code, 405)
 

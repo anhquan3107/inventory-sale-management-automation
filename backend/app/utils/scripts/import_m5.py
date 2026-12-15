@@ -1,10 +1,9 @@
-"""Deterministic, forecasting-only M5 subset import using the standard library."""
+"""Import M5 store sales using original calendar dates and weekly selling prices."""
 from __future__ import annotations
 
 import argparse
 import csv
 from datetime import date, timedelta
-from decimal import Decimal
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -13,13 +12,7 @@ import sys
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))
 
-from sqlalchemy import insert, select
-from sqlalchemy.orm import Session
-
-from models.daily_demand import DailyDemand
-from models.forecast_evidence import ForecastCoverage
-from models.product import Product
-from models.m5_price import M5Price
+from utils.scripts.m5_sales import import_sales as import_m5, sales_configuration
 from utils.scripts.m5_price_loader import load_prices
 
 
@@ -45,7 +38,7 @@ def checked_reader(file, required: set[str]) -> csv.DictReader:
 
 def load_m5(data_dir: Path, store: str = "CA_1", products: int = 20,
             sales_file: str = "sales_train_evaluation.csv", items: list[str] | None = None,
-            with_prices: bool = False) -> dict:
+            with_prices: bool = True) -> dict:
     if not 1 <= products <= 100:
         raise ValueError("products must be between 1 and 100")
     if not re.fullmatch(r"[A-Z]{2}_[1-9][0-9]*", store):
@@ -166,73 +159,6 @@ def load_m5(data_dir: Path, store: str = "CA_1", products: int = 20,
     return result
 
 
-def coverage_configuration(dataset: dict, item: dict) -> dict:
-    return {**dataset["configuration"], "item_id": item["item_id"], "dept_id": item["department"],
-            "cat_id": item["category"], "state_id": item["state"], "checksum": dataset["checksum"]}
-
-
-def import_m5(db: Session, dataset: dict) -> dict:
-    version, config = dataset["version"], dataset["configuration"]
-    existing = list(db.scalars(select(ForecastCoverage).where(ForecastCoverage.dataset_version == version).order_by(ForecastCoverage.product_id)))
-    if existing:
-        if len(existing) != len(dataset["items"]) or any(row.configuration != coverage_configuration(dataset, item)
-                                                       for row, item in zip(existing, dataset["items"])):
-            raise ValueError("Existing dataset metadata is incomplete or changed; inspect it instead of overwriting")
-        for row, item in zip(existing, dataset["items"]):
-            actual = db.execute(select(DailyDemand.day, DailyDemand.quantity).where(
-                DailyDemand.product_id == row.product_id).order_by(DailyDemand.day)).all()
-            expected = [(item["observed_from"] + timedelta(days=index), quantity)
-                        for index, quantity in enumerate(item["quantities"])]
-            if (row.source != "m5" or row.observed_from != item["observed_from"]
-                    or row.observed_through != dataset["observed_through"] or actual != expected):
-                raise ValueError("Existing dataset observations or coverage are incomplete; inspect rather than reseeding")
-            if "prices" in dataset:
-                saved = db.execute(select(M5Price.wm_yr_wk, M5Price.week_start, M5Price.week_end, M5Price.sell_price).where(
-                    M5Price.product_id == row.product_id).order_by(M5Price.week_start)).all()
-                expected_prices = [(p["wm_yr_wk"], p["week_start"], p["week_end"], p["sell_price"])
-                                   for p in dataset["prices"][item["item_id"]]]
-                if saved != expected_prices:
-                    raise ValueError("Existing price history changed or is incomplete; inspect rather than overwriting")
-        ids, created = [row.product_id for row in existing], False
-    else:
-        ids = []
-        try:
-            for item in dataset["items"]:
-                price_rows = dataset.get("prices", {}).get(item["item_id"], [])
-                completed_prices = [row for row in price_rows if row["week_end"] <= dataset["observed_through"]]
-                product = Product(sku=f"M5-{dataset['checksum'][:12]}-{config['store_id']}-{item['item_id']}",
-                                  name=f"M5 {item['item_id']} ({config['store_id']})", category=item["category"],
-                                  unit_price=completed_prices[-1]["sell_price"] if completed_prices else Decimal(0), is_active=True)
-                db.add(product)
-                db.flush()
-                ids.append(product.id)
-                db.add(ForecastCoverage(product_id=product.id, observed_from=item["observed_from"],
-                    observed_through=dataset["observed_through"], source="m5", dataset_version=version,
-                    configuration=coverage_configuration(dataset, item)))
-                rows = [{"product_id": product.id, "day": item["observed_from"] + timedelta(days=index), "quantity": value}
-                        for index, value in enumerate(item["quantities"])]
-                for offset in range(0, len(rows), 2000):
-                    db.execute(insert(DailyDemand), rows[offset:offset + 2000])
-                if price_rows:
-                    db.execute(insert(M5Price), [{"product_id": product.id, **row} for row in price_rows])
-            db.commit()
-            created = True
-        except Exception:
-            db.rollback()
-            raise
-    cutoff = dataset["observed_through"] + timedelta(days=1)
-    cutoff -= timedelta(days=cutoff.weekday())
-    result = {"dataset_version": version, "checksum": dataset["checksum"], "created": created,
-            "store_id": config["store_id"], "product_ids": ids, "item_ids": config["item_ids"],
-            "observed_through": dataset["observed_through"].isoformat(), "configuration": config,
-            "products": [{"product_id": pid, "item_id": item["item_id"], "observed_from": item["observed_from"].isoformat(),
-                          "daily_points": len(item["quantities"])} for pid, item in zip(ids, dataset["items"])],
-            "forecast_request": {"product_ids": ids, "as_of_date": cutoff.isoformat(), "weekly_horizon": 8, "monthly_horizon": 6}}
-    if "prices" in dataset:
-        result["price_records"] = sum(len(rows) for rows in dataset["prices"].values())
-    return result
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data_dir", type=Path)
@@ -240,15 +166,15 @@ def main():
     parser.add_argument("--products", type=int, default=20)
     parser.add_argument("--sales-file", default="sales_train_evaluation.csv")
     parser.add_argument("--items-file", type=Path, help="Optional JSON array of fixed item IDs")
-    parser.add_argument("--with-prices", action="store_true", help="Import sell_prices.csv as a new m5-v2 dataset")
+    parser.add_argument("--with-prices", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true", help="Validate and print a manifest without connecting to the database")
     args = parser.parse_args()
     try:
         items = json.loads(args.items_file.read_text()) if args.items_file else None
-        dataset = load_m5(args.data_dir, args.store, args.products, args.sales_file, items, args.with_prices)
+        dataset = load_m5(args.data_dir, args.store, args.products, args.sales_file, items, with_prices=True)
         if args.dry_run:
             print(json.dumps({"dataset_version": dataset["version"], "checksum": dataset["checksum"],
-                              "configuration": dataset["configuration"]}, indent=2))
+                              "configuration": sales_configuration(dataset)}, indent=2))
         else:
             from database.session import SessionLocal, engine
             engine.echo = False  # Keep stdout a reusable JSON import manifest, not SQL logs.

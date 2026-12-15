@@ -30,6 +30,7 @@ class ForecastEligibility(BaseModel):
 
 class ReplenishmentForecastResponse(BaseModel):
     run_id: str
+    product_ids: list[int] = Field(default_factory=list)
     generated_at: datetime
     as_of_date: date | None
     accuracy: ReplenishmentForecastAccuracy | None
@@ -67,8 +68,6 @@ class RecommendationRequest(BaseModel):
 
     @model_validator(mode="after")
     def check_mode(self):
-        if self.mode == "simulation" and self.simulated_on_hand is None:
-            raise ValueError("Simulation requires an explicit simulated_on_hand")
         if self.mode == "live" and (self.simulated_on_hand is not None or self.simulated_receipts):
             raise ValueError("Live mode reads stock and incoming orders from the database; simulated inputs are not allowed")
         return self

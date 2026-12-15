@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -9,6 +11,7 @@ from schemas.inventory_exceptions import ExceptionClassification, ExceptionMode,
 from schemas.replenishment import DecisionRequest, PolicyRequest, RecommendationRequest, ReplenishmentForecastResponse
 from services.forecast_engine import resolve_run
 from services.inventory_exceptions import list_exceptions
+from services.m5_stock import saved_m5_stock
 from services.replenishment import (
     generate_recommendation, get_recommendation, get_weekly_forecast, list_recommendations,
     policy_dict, put_policy, review_recommendation,
@@ -55,6 +58,14 @@ def generate(
     db: Session = Depends(get_db),
 ):
     return execute(db, generate_recommendation, payload.model_dump(), user_id)
+
+
+@router.get("/m5-stock/{product_id}")
+def m5_stock(product_id: int, user_id: int = Depends(require_manager), db: Session = Depends(get_db)):
+    try:
+        return {"quantity_on_hand": saved_m5_stock(db, product_id)}
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
 
 
 @router.get("/weekly-forecast", response_model=ReplenishmentForecastResponse)
@@ -114,7 +125,9 @@ def recommendation(
 
 @router.get("/inbox")
 def inbox(
-    mode: ExceptionMode = Query(default="live"),
+    mode: ExceptionMode | None = Query(default=None),
+    run_id: str | None = Query(default=None, min_length=1, max_length=36),
+    sort_product: Literal["asc", "desc"] | None = Query(default=None),
     status: ReviewStatus | None = Query(default=None),
     search: str = Query(default="", max_length=200),
     limit: int = Query(default=20, ge=1, le=100),
@@ -122,7 +135,7 @@ def inbox(
     user_id: int = Depends(require_manager),
     db: Session = Depends(get_db),
 ):
-    return recommendation_inbox(db, mode, status, search, limit, offset)
+    return recommendation_inbox(db, mode, status, search, limit, offset, run_id, sort_product)
 
 
 @router.patch("/recommendations/{recommendation_id}")

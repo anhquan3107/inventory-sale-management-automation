@@ -165,6 +165,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     ['Lead-time demand', `${formatQuantity(result.lead_time_demand)} units`],
     ['Safety stock', `${formatQuantity(policy.safety_stock)} units`],
     ['Minimum order / pack size', `${formatQuantity(policy.minimum_order_quantity)} / ${formatQuantity(policy.pack_size)} units`],
+    ...(snapshot.stock_basis ? [['Stock source', snapshot.stock_basis] as const] : []),
     ['Demand model', snapshot.model ? modelLabel(snapshot.model) : 'Unavailable'],
   ]
 
@@ -182,7 +183,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
           <Box>
             <Typography variant='h6' component='h2' sx={{ overflowWrap: 'anywhere' }}>{productLabel}</Typography>
             <Typography variant='body2' color='text.secondary'>
-              {snapshot.mode === 'live' ? 'Operational assessment' : 'Simulation'} · {formatDay(snapshot.decision_date)}
+              Review date {formatDay(snapshot.decision_date)}
             </Typography>
           </Box>
 
@@ -353,7 +354,9 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
                 onSubmit={review}
               >
                 <Typography variant='body2' color='text.secondary'>
-                  This records a decision. Operational approvals can become purchase-order drafts; stock changes only when goods are received.
+                  {snapshot.mode === 'live'
+                    ? 'An approved recommendation can become a purchase order. Inventory changes when goods arrive.'
+                    : 'Approval records the review of the forecast and stock assumptions.'}
                 </Typography>
                 <Grid container spacing={1.5}>
                   <Grid size={{ xs: 12, sm: 6 }}>

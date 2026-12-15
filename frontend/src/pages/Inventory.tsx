@@ -34,7 +34,11 @@ const LOG_TYPE_OPTIONS: InventoryLogType[] = [
   'RESTOCK',
   'ADJUSTMENT',
   'RETURN',
+  'M5_REPLAY',
 ]
+
+const logTypeLabel = (type: InventoryLogType) =>
+  type === 'M5_REPLAY' ? 'M5 simulated sale' : type
 
 const toErrorMessage = (error: unknown): string => {
   if (typeof error === 'object' && error !== null && 'response' in error) {
@@ -537,7 +541,7 @@ const Inventory = () => {
                   <MenuItem value=''>All types</MenuItem>
                   {LOG_TYPE_OPTIONS.map((type) => (
                     <MenuItem key={type} value={type}>
-                      {type}
+                      {logTypeLabel(type)}
                     </MenuItem>
                   ))}
                 </TextField>
@@ -623,7 +627,7 @@ const Inventory = () => {
                           </TableCell>
                           <TableCell>
                             <Chip
-                              label={log.log_type}
+                              label={logTypeLabel(log.log_type)}
                               size='small'
                               sx={{
                                 fontWeight: 600,

@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
 import {
   Alert, Autocomplete, Box, Button, Chip, CircularProgress, Grid, Paper, Stack,
   TextField, ThemeProvider, Typography, createFilterOptions, createTheme,
@@ -10,11 +9,10 @@ import { apiErrorMessage } from '../../api/errors'
 import { useAuth } from '../../hooks/use-auth'
 import { theme } from '../../theme'
 import type { ProductResponse } from '../../types/product'
-import type { Recommendation, ReplenishmentPolicy, SalesCoverage, WeeklyForecast } from '../../types/replenishment'
+import type { ReplenishmentPolicy, SalesCoverage, WeeklyForecast } from '../../types/replenishment'
 import PolicyForm from './PolicyForm'
-import ScenarioForm from './ScenarioForm'
+import BatchRecommendations from './BatchRecommendations'
 import RecommendationHistory from './RecommendationHistory'
-import { formatQuantity } from '../../utils/format'
 
 const workspaceTheme = createTheme(theme, {
   palette: {
@@ -51,6 +49,11 @@ interface PlanningData {
 
 interface ForecastPanelProps {
   productId: number
+  products: ProductResponse[]
+  policies: ReplenishmentPolicy[]
+  salesCoverage: SalesCoverage[]
+  savedRunId?: string
+  onRunSaved: (productIds: number[], id: string) => void
   protectionWeeks?: number
   policyDirty: boolean
   coverage?: SalesCoverage
@@ -70,7 +73,7 @@ interface PlanningProps extends PlanningData {
   renderForecast: WorkspaceProps['renderForecast']
   onSavePolicy: (policy: ReplenishmentPolicy) => void
   onSaveCoverage: (coverage: SalesCoverage) => void
-  onGenerate: (result: Recommendation) => void
+  onBatchSaved: () => void
 }
 
 interface PlanningSelection {
@@ -81,7 +84,7 @@ interface PlanningSelection {
 }
 
 function Planning({
-  renderForecast, products, policies, coverage, onSavePolicy, onSaveCoverage, onGenerate,
+  renderForecast, products, policies, coverage, onSavePolicy, onSaveCoverage, onBatchSaved,
 }: PlanningProps) {
   const [selection, setSelection] = useState<PlanningSelection>({
     productId: products[0].id,
@@ -89,6 +92,7 @@ function Planning({
     policyDirty: false,
     forecast: null,
   })
+  const [savedRunIds, setSavedRunIds] = useState<Record<number, string>>({})
   const { productId, revision, policyDirty, forecast } = selection
   const product = products.find((item) => item.id === productId) ?? products[0]
   const policy = policies.find((item) => item.product_id === product.id)
@@ -173,6 +177,14 @@ function Planning({
       <Grid size={{ xs: 12, lg: 6 }}>
         {renderForecast({
           productId: product.id,
+          products,
+          policies,
+          salesCoverage: coverage,
+          savedRunId: savedRunIds[product.id],
+          onRunSaved: (productIds, id) => setSavedRunIds((current) => ({
+            ...current,
+            ...Object.fromEntries(productIds.map((productId) => [productId, id])),
+          })),
           protectionWeeks,
           policyDirty,
           coverage: productCoverage,
@@ -182,16 +194,12 @@ function Planning({
         })}
       </Grid>
 
-      <Grid size={12}>
-        <ScenarioForm
-          key={product.id}
-          productId={product.id}
-          policy={policy}
-          policyDirty={policyDirty}
-          forecast={forecast}
-          onGenerate={onGenerate}
-        />
-      </Grid>
+      {forecast && forecast.product_ids.length > 0 && (
+        <Grid size={12}>
+          <BatchRecommendations key={forecast.run_id} forecast={forecast} products={products}
+            coverage={coverage} policyDirty={policyDirty} onSaved={onBatchSaved} />
+        </Grid>
+      )}
     </>
   )
 }
@@ -202,7 +210,7 @@ function Workspace({
   const [data, setData] = useState<PlanningData | null>(null)
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  const [lastGenerated, setLastGenerated] = useState<Recommendation>()
+  const [historyRevision, setHistoryRevision] = useState(0)
 
   useEffect(() => {
     let ignore = false
@@ -218,7 +226,6 @@ function Workspace({
 
   const products = data?.products ?? []
   const activeProducts = products.filter((product) => product.is_active).sort((a, b) => a.name.localeCompare(b.name))
-  const submittedProduct = products.find((item) => item.id === lastGenerated?.product_id)
 
   function savePolicy(policy: ReplenishmentPolicy) {
     setData((current) => current && ({
@@ -312,32 +319,13 @@ function Workspace({
             coverage={data.coverage}
             onSavePolicy={savePolicy}
             onSaveCoverage={saveCoverage}
-            onGenerate={setLastGenerated}
+            onBatchSaved={() => setHistoryRevision((revision) => revision + 1)}
           />
-        )}
-
-        {lastGenerated && (
-          <Grid size={12}>
-            <Alert severity='success' role='status' action={
-              <Button component={Link} to={`/decisions?mode=${lastGenerated.snapshot.mode}`} color='inherit'>
-                Open decision inbox
-              </Button>
-            }>
-              <Typography variant='body2' fontWeight={600}>
-                {lastGenerated.status === 'pending' ? 'Submitted for review' : 'Recommendation already reviewed'}
-              </Typography>
-              <Typography variant='body2'>
-                {submittedProduct?.name ?? 'Product'} · {formatQuantity(lastGenerated.suggested_quantity)} units
-                {' · '}{lastGenerated.snapshot.mode === 'simulation' ? 'Simulation' : 'Operational'}
-                {' · '}{lastGenerated.status === 'pending' ? 'Awaiting manager decision' : lastGenerated.status}
-              </Typography>
-            </Alert>
-          </Grid>
         )}
 
         <Grid size={12}>
           <RecommendationHistory
-            key={lastGenerated?.id}
+            key={historyRevision}
             products={products}
           />
         </Grid>

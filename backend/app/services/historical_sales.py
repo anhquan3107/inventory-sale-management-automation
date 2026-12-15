@@ -5,25 +5,42 @@ from datetime import date, timedelta
 from sqlalchemy import Date, cast, func, select
 from sqlalchemy.orm import Session
 
-from models.daily_demand import DailyDemand
 from models.forecast_evidence import ForecastCoverage
 from models.product import Product
+from models.sales_item import SalesItem
+from models.sales_order import M5_ORDER_PREFIX, SalesOrder
 
 
 def historical_products(db: Session) -> list[dict]:
-    rows = db.execute(select(Product, ForecastCoverage, func.min(DailyDemand.day),
-                             func.max(DailyDemand.day), func.count(DailyDemand.day))
+    source = observations(db)
+    daily = source.c
+    rows = db.execute(select(Product, ForecastCoverage, func.min(daily.day), func.max(daily.day), func.count())
         .join(ForecastCoverage, ForecastCoverage.product_id == Product.id)
-        .join(DailyDemand, DailyDemand.product_id == Product.id)
-        .where(ForecastCoverage.source == "m5")
-        .group_by(Product.id, ForecastCoverage.product_id)
-        .order_by(Product.name, Product.id)).all()
+        .join(source, daily.product_id == Product.id)
+        .group_by(Product.id, ForecastCoverage.product_id).order_by(Product.name, Product.id))
     return [{"product_id": product.id, "product_name": product.name, "product_sku": product.sku,
-             "store_id": (coverage.configuration or {}).get("store_id"),
-             "item_id": (coverage.configuration or {}).get("item_id"),
+             "store_id": coverage.configuration.get("store_id"), "item_id": coverage.configuration.get("item_id"),
              "dataset_version": coverage.dataset_version, "observed_from": first,
              "observed_through": last, "daily_records": count}
             for product, coverage, first, last, count in rows]
+
+
+
+def observations(db):
+    store = ForecastCoverage.configuration["history_store"].as_string()
+    calendar = select(ForecastCoverage.product_id, ForecastCoverage.observed_from.label("day"),
+                      ForecastCoverage.observed_through.label("last_day")).where(
+        ForecastCoverage.source == "m5", store == "sales_items").cte("m5_calendar", recursive=True)
+    sqlite = db.get_bind().dialect.name == "sqlite"
+    following = func.date(calendar.c.day, "+1 day") if sqlite else calendar.c.day + 1
+    calendar = calendar.union_all(select(calendar.c.product_id, following, calendar.c.last_day)
+                                  .where(calendar.c.day < calendar.c.last_day))
+    day = func.date(SalesOrder.order_date if sqlite else func.timezone("UTC", SalesOrder.order_date))
+    sales = select(SalesItem.product_id, day.label("day"), func.sum(SalesItem.quantity).label("quantity")).join(
+        SalesOrder, SalesOrder.id == SalesItem.sales_order_id).where(SalesOrder.external_reference.startswith(M5_ORDER_PREFIX)).group_by(
+        SalesItem.product_id, day).subquery()
+    return select(calendar.c.product_id, calendar.c.day, func.coalesce(sales.c.quantity, 0).label("quantity")
+        ).outerjoin(sales, (calendar.c.product_id == sales.c.product_id) & (calendar.c.day == sales.c.day)).subquery()
 
 
 def historical_sales(db: Session, product_id: int | None, date_from: date | None,
@@ -33,18 +50,16 @@ def historical_sales(db: Session, product_id: int | None, date_from: date | None
     if product_id is not None and not db.scalar(select(ForecastCoverage.product_id).where(
             ForecastCoverage.product_id == product_id, ForecastCoverage.source == "m5")):
         raise LookupError("M5 product not found")
-    conditions = [ForecastCoverage.source == "m5"]
+    daily = observations(db).c
+    conditions = []
     if product_id is not None:
-        conditions.append(DailyDemand.product_id == product_id)
+        conditions.append(daily.product_id == product_id)
     if date_from:
-        conditions.append(DailyDemand.day >= date_from)
+        conditions.append(daily.day >= date_from)
     if date_to:
-        conditions.append(DailyDemand.day <= date_to)
-    source = select(DailyDemand.product_id, DailyDemand.day, DailyDemand.quantity,
-                    Product.name.label("product_name"), Product.sku.label("product_sku"))\
-        .join(Product, Product.id == DailyDemand.product_id)\
-        .join(ForecastCoverage, ForecastCoverage.product_id == DailyDemand.product_id)\
-        .where(*conditions).subquery()
+        conditions.append(daily.day <= date_to)
+    source = select(daily.product_id, daily.day, daily.quantity, Product.name.label("product_name"),
+                    Product.sku.label("product_sku")).join(Product, Product.id == daily.product_id).where(*conditions).subquery()
     summary = db.execute(select(func.coalesce(func.sum(source.c.quantity), 0).label("total_units"),
         func.count().label("daily_records"), func.count(func.distinct(source.c.product_id)).label("products"),
         func.count(func.distinct(source.c.day)).label("calendar_days"),

@@ -215,29 +215,49 @@ class ExceptionApiTests(DatabaseFixture):
             put_policy(self.db, product_id, POLICY)
         urgent = self.generate(run.run_id, ids["Coffee"], "inbox-urgent", 0)
         clear = self.generate(run.run_id, ids["Tea"], "inbox-clear", 300)
-        # A live fixture must never be mixed with simulation recommendations.
+        # Legacy operational records appear in the unified inbox and remain filterable by older clients.
         self.db.add(InventoryRecommendation(run_ref_id=run.id, product_id=ids["Tea"], request_key="inbox-live",
                     snapshot={**clear["snapshot"], "mode": "live"}, suggested_quantity=0,
                     action="no_action", status="pending", created_by_user_id=1))
+        newer = add_run(self.db, "newer-inbox-run", [ids["Tea"]], review_date=REVIEW_DATE + timedelta(weeks=1))
+        add_forecast(self.db, newer, ids["Tea"])
         self.db.commit()
+        self.generate(newer.run_id, ids["Tea"], "inbox-newer", 300)
         response = self.client.get("/decisions/inbox")
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["total"], 1)
-        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "status": "pending", "limit": 1})
+        self.assertEqual([item["run_id"] for item in response.json()["items"]], [newer.run_id, run.run_id, run.run_id, run.run_id])
+        response = self.client.get("/decisions/inbox", params={"run_id": run.run_id})
+        self.assertEqual(response.json()["total"], 3)
+        self.assertEqual(response.json()["items"][0]["review_date"], REVIEW_DATE.isoformat())
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "run_id": run.run_id, "status": "pending", "limit": 1})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["total"], 2)
         self.assertEqual(response.json()["items"][0]["id"], urgent["id"])
         self.assertEqual(response.json()["items"][0]["product_name"], "Coffee")
-        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "offset": 1, "limit": 1})
+        response = self.client.get("/decisions/inbox", params={"mode": "simulation", "run_id": run.run_id, "offset": 1, "limit": 1})
         self.assertEqual(response.json()["items"][0]["id"], clear["id"])
         response = self.client.get("/decisions/inbox", params={"mode": "simulation", "search": "COFF"})
         self.assertEqual(response.json()["total"], 1)
         response = self.client.get("/decisions/inbox", params={"mode": "simulation", "search": "%"})
         self.assertEqual(response.json()["total"], 0)
+        for direction, expected in (("asc", [urgent["id"], clear["id"]]),
+                                    ("desc", [clear["id"], urgent["id"]])):
+            for offset, recommendation_id in enumerate(expected):
+                response = self.client.get("/decisions/inbox", params={
+                    "mode": "simulation", "run_id": run.run_id, "sort_product": direction,
+                    "limit": 1, "offset": offset,
+                })
+                self.assertEqual(response.json()["items"][0]["id"], recommendation_id)
         self.client.patch(f"/decisions/recommendations/{urgent['id']}", json={"action": "approved"})
         response = self.client.get("/decisions/inbox", params={"mode": "simulation", "status": "approved"})
         self.assertEqual(response.json()["total"], 1)
         self.assertEqual(response.json()["items"][0]["status"], "approved")
+        archived = self.db.get(InventoryRecommendation, clear["id"])
+        archived.snapshot = {**archived.snapshot, "archived": True}
+        self.db.commit()
+        remaining_ids = [item["id"] for item in self.client.get("/decisions/inbox").json()["items"]]
+        self.assertNotIn(clear["id"], remaining_ids)
+        self.assertEqual(self.client.get(f"/decisions/recommendations/{clear['id']}").status_code, 200)
         self.assertEqual(self.client.get("/decisions/inbox", params={"mode": "invalid"}).status_code, 422)
         self.claims["role"] = "staff"
         self.assertEqual(self.client.get("/decisions/inbox").status_code, 403)

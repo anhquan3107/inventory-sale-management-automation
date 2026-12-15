@@ -100,7 +100,6 @@ export default function RecommendationHistory({ products }: Props) {
                   <TableCell scope='col'>Product</TableCell>
                   <TableCell scope='col'>SKU</TableCell>
                   <TableCell scope='col'>Review date</TableCell>
-                  <TableCell scope='col'>Mode</TableCell>
                   <TableCell scope='col' align='right'>Suggested order</TableCell>
                   <TableCell scope='col'>Status</TableCell>
                   <TableCell scope='col' align='right'>Manager review</TableCell>
@@ -109,7 +108,7 @@ export default function RecommendationHistory({ products }: Props) {
               <TableBody>
                 {items.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={7} sx={{ color: 'text.secondary' }}>
+                    <TableCell colSpan={6} sx={{ color: 'text.secondary' }}>
                       {offset ? 'No recommendations on this page.' : 'No recommendations yet.'}
                     </TableCell>
                   </TableRow>
@@ -121,9 +120,6 @@ export default function RecommendationHistory({ products }: Props) {
                       <TableCell>{product?.sku ?? '—'}</TableCell>
                       <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         {item.snapshot.decision_date ? formatDay(item.snapshot.decision_date) : '—'}
-                      </TableCell>
-                      <TableCell>
-                        {item.snapshot.mode === 'live' ? 'Live' : item.snapshot.mode === 'simulation' ? 'Simulation' : '—'}
                       </TableCell>
                       <TableCell align='right'>
                         {formatQuantity(item.suggested_quantity)} units

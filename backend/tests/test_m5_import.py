@@ -10,10 +10,9 @@ import tempfile
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from test_forecast_dss import DatabaseFixture
-from models.daily_demand import DailyDemand
 from models.forecast_evidence import ForecastCoverage, ForecastBacktestPoint
 from models.inventory import Inventory
 from models.inventory_log import InventoryLog
@@ -35,7 +34,8 @@ class M5ImportTests(DatabaseFixture):
         self.start = date(2014, 1, 6)
         self.columns = [f"d_{index + 1}" for index in range(self.days)]
         self.sales_headers = ["id", "item_id", "dept_id", "cat_id", "store_id", "state_id", *self.columns]
-        self.calendar = [{"d": column, "date": (self.start + timedelta(days=index)).isoformat()}
+        self.calendar = [{"d": column, "date": (self.start + timedelta(days=index)).isoformat(),
+                          "wm_yr_wk": 10000 + (index + 2) // 7}
                          for index, column in enumerate(self.columns)]
         self.rows = []
         for store in ("CA_1", "CA_2"):
@@ -50,13 +50,20 @@ class M5ImportTests(DatabaseFixture):
 
     def write(self):
         with (self.path / "calendar.csv").open("w", newline="") as file:
-            writer = csv.DictWriter(file, fieldnames=["d", "date"])
+            writer = csv.DictWriter(file, fieldnames=["d", "date", "wm_yr_wk"])
             writer.writeheader()
             writer.writerows(self.calendar)
         with (self.path / "sales_train_evaluation.csv").open("w", newline="") as file:
             writer = csv.DictWriter(file, fieldnames=self.sales_headers)
             writer.writeheader()
             writer.writerows(self.rows)
+
+        with (self.path / "sell_prices.csv").open("w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["store_id", "item_id", "wm_yr_wk", "sell_price"])
+            writer.writerows((store, f"FOODS_1_{item:03}", week, "2.50")
+                             for store in ("CA_1", "CA_2") for item in range(1, 23)
+                             for week in sorted({row["wm_yr_wk"] for row in self.calendar}))
 
     def test_default_store_and_twenty_ids_are_deterministic_not_volume_ranked(self):
         dataset = load_m5(self.path)
@@ -69,38 +76,36 @@ class M5ImportTests(DatabaseFixture):
         self.assertEqual(dataset["items"], reordered["items"])
         self.assertNotEqual(dataset["version"], reordered["version"])  # Raw byte checksums identify each release.
 
-    def test_import_is_idempotent_and_does_not_fabricate_transactions_or_stock(self):
+    def test_import_is_idempotent_and_leaves_stock_unchanged(self):
         existing_product = self.product()
         self.db.add(Inventory(product_id=existing_product.id, quantity_on_hand=90))
         self.db.commit()
         dataset = load_m5(self.path)
         first = import_m5(self.db, dataset)
         second = import_m5(self.db, dataset)
-        self.assertTrue(first["created"])
-        self.assertFalse(second["created"])
+        self.assertGreater(first["orders_created"], 0)
+        self.assertEqual(second["orders_created"], 0)
         self.assertEqual(first["product_ids"], second["product_ids"])
-        self.assertEqual(self.db.scalar(select(func.count(DailyDemand.product_id))), 20 * self.days)
+        self.assertEqual(set(self.db.scalars(select(SalesOrder.sales_channel))), {"OFFLINE"})
+        self.assertEqual(self.db.scalar(select(func.sum(SalesItem.quantity))), first["units"])
         self.assertEqual(self.db.scalar(select(func.count(Product.id))), 21)
-        self.assertEqual(self.db.scalar(select(func.count(SalesOrder.id))), 0)
-        self.assertEqual(self.db.scalar(select(func.count(SalesItem.id))), 0)
+        self.assertEqual(self.db.scalar(select(func.count(SalesOrder.id))), first["orders_created"])
         self.assertEqual(self.db.scalar(select(func.count(InventoryLog.id))), 0)
         self.assertEqual(self.db.scalar(select(func.sum(Inventory.quantity_on_hand))), 90)
-        self.assertEqual(first["forecast_request"]["as_of_date"], "2016-01-04")
         coverage = self.db.get(ForecastCoverage, first["product_ids"][0])
         self.assertEqual(coverage.configuration["dept_id"], "FOODS_1")
-        self.assertEqual(coverage.configuration["history_store"], "daily_demand_v1")
+        self.assertEqual(coverage.configuration["history_store"], "sales_items")
 
     def test_all_current_models_run_and_evidence_is_saved_for_twenty_products(self):
         result = import_m5(self.db, load_m5(self.path))
-        request = result["forecast_request"]
-        run = generate_forecast_run(self.db, 1, 8, 6, request["product_ids"], date.fromisoformat(request["as_of_date"]))
+        run = generate_forecast_run(self.db, 1, 8, 6, result["product_ids"], date(2016, 1, 4))
         self.assertEqual(run["total_products"], 20)
         self.assertEqual(run["forecasts_created"], 20 * 14)
         weekly = list_forecast_accuracy(self.db, "weekly", run["run_id"])["items"]
         for product in weekly:
             self.assertEqual(product["details"]["status"], "evaluated")
             self.assertEqual(set(product["details"]["comparison"]), {"naive", "moving_average", "exponential_smoothing", "xgboost"})
-            self.assertEqual(product["details"]["history_store"], "daily_demand_v1")
+            self.assertEqual(product["details"]["history_store"], "sales_items")
             self.assertTrue(product["details"]["candidate_status"]["xgboost"]["eligible"])
             self.assertEqual(product["training_points"], 104)
         monthly = list_forecast_accuracy(self.db, "monthly", run["run_id"])["items"]
@@ -116,39 +121,38 @@ class M5ImportTests(DatabaseFixture):
         expected = sum(int(self.rows[21][column]) for column in self.columns[:7])
         self.assertEqual(weekly["rows"][0]["quantity"], expected)
         self.assertEqual(len(weekly["rows"]), 10)
-        row = self.db.get(DailyDemand, (pid, cutoff))
+        row = self.db.scalar(select(SalesItem).join(SalesOrder).where(
+            SalesItem.product_id == pid, SalesOrder.external_reference == f"M5/CA_1/{cutoff}"))
         row.quantity = 99999
         self.db.commit()
         self.assertEqual(get_history(self.db, pid, "weekly", cutoff), weekly)
         monthly = get_history(self.db, pid, "monthly", date(2014, 3, 15))
         self.assertEqual([row["period_start"] for row in monthly["rows"]], [date(2014, 2, 1)])
 
-    def test_missing_observations_and_mixed_transactions_are_not_padded_as_zero(self):
+    def test_regular_offline_sales_are_excluded_from_m5_history(self):
         result = import_m5(self.db, load_m5(self.path))
         pid = result["product_ids"][0]
-        self.db.delete(self.db.get(DailyDemand, (pid, self.start)))
-        self.db.commit()
-        self.assertEqual(get_history(self.db, pid, "weekly", date(2016, 1, 4))["status"], "incomplete_daily_observations")
-        with self.assertRaisesRegex(ValueError, "incomplete"):
-            import_m5(self.db, load_m5(self.path))
+        cutoff = date(2016, 1, 4)
+        history = get_history(self.db, pid, "weekly", cutoff)
         self.sale(pid, date(2015, 1, 1), 10)
+        self.db.scalar(select(SalesOrder).order_by(SalesOrder.id.desc())).sales_channel = "OFFLINE"
         self.db.commit()
-        self.assertEqual(get_history(self.db, pid, "weekly", date(2016, 1, 4))["status"], "mixed_history_sources")
+        self.assertEqual(get_history(self.db, pid, "weekly", cutoff), history)
 
-    def test_changed_values_are_detected_on_retry_and_new_release_is_isolated(self):
+    def test_changed_values_and_conflicting_releases_are_rejected(self):
         dataset = load_m5(self.path)
         first = import_m5(self.db, dataset)
-        row = self.db.get(DailyDemand, (first["product_ids"][0], self.start))
+        row = self.db.scalar(select(SalesItem).where(SalesItem.product_id == first["product_ids"][0]))
         row.quantity += 1
         self.db.commit()
-        with self.assertRaisesRegex(ValueError, "incomplete"):
+        with self.assertRaisesRegex(ValueError, "Existing sales differ"):
             import_m5(self.db, dataset)
         self.rows[21]["d_1"] = "100"
         self.write()
         changed = load_m5(self.path)
         self.assertNotEqual(dataset["version"], changed["version"])
-        second = import_m5(self.db, changed)
-        self.assertTrue(set(first["product_ids"]).isdisjoint(second["product_ids"]))
+        with self.assertRaisesRegex(ValueError, "Conflicting M5 source"):
+            import_m5(self.db, changed)
 
     def test_leading_zeros_are_not_artificial_training_history(self):
         self.rows[21].update({column: "0" for column in self.columns[:10]})
@@ -209,10 +213,10 @@ class M5ImportTests(DatabaseFixture):
         script = Path(__file__).resolve().parents[1] / "app/utils/scripts/import_m5.py"
         result = subprocess.run([sys.executable, str(script), str(self.path), "--dry-run"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(json.loads(result.stdout)["configuration"]["item_ids"]), 20)
+        self.assertEqual(json.loads(result.stdout)["configuration"]["history_store"], "sales_items")
         self.assertEqual(self.db.scalar(select(func.count(Product.id))), 0)
         from unittest.mock import patch
-        with patch("utils.scripts.import_m5.insert", side_effect=ValueError("Insertion failure")):
+        with patch("utils.scripts.m5_sales.SalesItem", side_effect=ValueError("Insertion failure")):
             with self.assertRaisesRegex(ValueError, "Insertion failure"):
                 import_m5(self.db, load_m5(self.path))
         self.assertEqual(self.db.scalar(select(func.count(Product.id))), 0)
@@ -228,10 +232,10 @@ class M5ImportTests(DatabaseFixture):
         self.db.commit()
         self.db.close()
         with self.engine.begin() as connection:
-            DailyDemand.__table__.drop(connection)
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
-                connection.execute(DailyDemand.__table__.insert(), {"product_id": product_id, "day": self.start, "quantity": 1})
+                connection.execute(text("INSERT INTO daily_demand VALUES (:product_id, :day, 1)"),
+                                   {"product_id": product_id, "day": self.start})
                 migration.downgrade()
                 self.assertEqual(connection.execute(select(Inventory.quantity_on_hand)).scalar(), 90)
         output = StringIO()
