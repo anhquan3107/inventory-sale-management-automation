@@ -51,7 +51,8 @@ def import_sales(db, dataset):
                 coverage.configuration = metadata
             else:
                 completed = [r for r in records if r["week_end"] <= dataset["observed_through"]]
-                product = Product(sku=f"M5-{store}-{key}", name=f"M5 {key} ({store})", category=item["category"],
+                sku = f"M5-{dataset['checksum'][:12]}-{store}-{key}"
+                product = Product(sku=sku, name=f"M5 {key} ({store})", category=item["category"],
                                   unit_price=completed[-1]["sell_price"] if completed else Decimal(0), is_active=True)
                 db.add(product)
                 db.flush()

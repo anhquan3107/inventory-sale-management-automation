@@ -39,7 +39,8 @@ export default function BusinessAssumptions() {
         <Typography variant='h6' component='h2' gutterBottom>How did we choose starting stock?</Typography>
         <Typography>On May 2, 2016, we assigned 10 units to FOODS_1_001 and 30 units to each
           of the other 19 products. These were chosen test values. M5 does not report opening stock.</Typography>
-        <Typography sx={{ mt: 2 }}>The scenario assumes a supplier takes two weeks to deliver.
+        <Typography sx={{ mt: 2 }}>The scenario assumes a two-week supplier lead time for most products
+          and three weeks for FOODS_1_002.
           Stock is reviewed weekly, with a safety stock of 20 units per product. Orders start at
           10 units and use packs of 5.</Typography>
       </Paper>
