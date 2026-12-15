@@ -62,6 +62,7 @@ function OrderDetail({ order, onClose, onUpdate }: { order: PurchaseOrder; onClo
       </Stack>
       {order.supplier_name && <Typography variant='body2'>Supplier: {order.supplier_name} · Expected {order.expected_on && formatDay(order.expected_on)}</Typography>}
       {order.overdue && <Alert severity='warning'>Delivery overdue. Confirm the arrival date with the supplier.</Alert>}
+      {order.is_m5_demo && <Alert severity='info'>M5 demo order. Recording a delivery adds units to current inventory.</Alert>}
       {order.status === 'draft' && <Alert severity='info'>Draft only. No incoming supply or inventory has been added.</Alert>}
       {order.status === 'cancelled' && <Alert severity='info'>{order.cancelled_quantity} remaining units cancelled. {order.cancellation_reason}</Alert>}
       {order.receipts.length > 0 && <Box>
@@ -84,7 +85,9 @@ function OrderDetail({ order, onClose, onUpdate }: { order: PurchaseOrder; onClo
           <TextField label='Supplier name' required value={supplier} onChange={(e) => setSupplier(e.target.value)} disabled={busy} slotProps={{ htmlInput: { maxLength: 200 } }} />
           <TextField label='Expected arrival' type='date' required value={expected} onChange={(e) => setExpected(e.target.value)} disabled={busy}
             slotProps={{ inputLabel: { shrink: true }, htmlInput: { min: todayUtc() } }} />
-          <Alert severity='info'>Mark ordered after placing the order with your supplier. This system does not send supplier messages.</Alert>
+          <Alert severity='info'>{order.is_m5_demo
+            ? 'Confirm to record the assumed order in Purchasing.'
+            : 'Confirm after placing the order with your supplier. Purchasing only records the order.'}</Alert>
         </>}
         {action === 'receive' && <>
           <TextField label='Units physically received' required value={quantity} onChange={(e) => setQuantity(e.target.value)} disabled={busy} slotProps={{ htmlInput: { inputMode: 'numeric' } }} />
@@ -165,16 +168,16 @@ function Workspace() {
     {!ready ? <Stack alignItems='center' sx={{ py: 8 }}><CircularProgress aria-label='Loading purchasing' /></Stack>
       : data.error ? <Alert severity='error' sx={{ my: 2 }} action={<Button onClick={() => setRevision((value) => value + 1)}>Retry</Button>}>{data.error}</Alert>
       : data.total === 0 ? <Stack alignItems='center' spacing={2} sx={{ py: 8 }}><LocalShippingOutlined sx={{ fontSize: 36 }} />
-        <Typography>{approved ? 'No approved operational requirements awaiting purchase' : 'No orders match this view'}</Typography></Stack>
+        <Typography>{approved ? 'No approved requirements awaiting purchase' : 'No orders match this view'}</Typography></Stack>
       : approved ? <Stack divider={<Box sx={{ borderBottom: 1, borderColor: 'divider' }} />}>
         {data.candidates.map((candidate) => <Stack key={candidate.recommendation_id} direction={{ xs: 'column', sm: 'row' }} justifyContent='space-between' spacing={2} sx={{ py: 2 }}>
-          <Box><Typography fontWeight={600}>{candidate.product_name}</Typography><Typography variant='body2'>{formatQuantity(candidate.quantity)} approved units · {formatDay(candidate.decision_date)}</Typography>
+          <Box><Typography fontWeight={600}>{candidate.product_name}</Typography><Typography variant='body2'>{formatQuantity(candidate.quantity)} approved units · {formatDay(candidate.decision_date)}{candidate.is_m5_demo && ' · M5 demo'}</Typography>
             {candidate.block_reason && <Typography variant='body2' color='error'>{candidate.block_reason}</Typography>}</Box>
-          <Button disabled={busy || !!candidate.block_reason} onClick={() => void draft(candidate)}>Create order draft</Button>
+          <Button disabled={busy || !!candidate.block_reason} onClick={() => void draft(candidate)}>{candidate.is_m5_demo ? 'Create demo draft' : 'Create order draft'}</Button>
         </Stack>)}
       </Stack> : <Stack divider={<Box sx={{ borderBottom: 1, borderColor: 'divider' }} />}>
         {data.orders.map((order) => <Stack key={order.id} direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }} justifyContent='space-between' sx={{ py: 2 }}>
-          <Box sx={{ minWidth: 0, flex: 1 }}><Typography fontWeight={600}>{order.order_number} · {order.product_name}</Typography>
+          <Box sx={{ minWidth: 0, flex: 1 }}><Typography fontWeight={600}>{order.order_number} · {order.product_name}{order.is_m5_demo && ' · M5 demo'}</Typography>
             <Typography variant='body2' color='text.secondary'>{order.supplier_name ?? 'Supplier not assigned'}{order.expected_on && ` · Expected ${formatDay(order.expected_on)}`}</Typography></Box>
           <Box><Chip size='small' label={statusLabels[order.status]} />{order.overdue && <Chip size='small' color='warning' label='Overdue' sx={{ ml: 1 }} />}</Box>
           <Typography variant='body2'>{order.received_quantity} received / {order.quantity} ordered<br />{order.outstanding_quantity} outstanding</Typography>

@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from database.dependencies import get_db
 from utils.security.bearer import require_auth
 from schemas.dashboard import (
+    CurrentStockResponse,
     DashboardSummaryResponse,
     RevenueTrendItem,
     TopProductItem,
@@ -14,9 +15,12 @@ from services.dashboard import (
     get_dashboard_summary,
     get_revenue_trend,
     get_top_products,
-    get_low_stock_products,
+    LOW_STOCK_THRESHOLD,
+    stock_products,
     get_recent_sales,
 )
+
+from services.dashboard_trends import weekly_m5_trend
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -68,7 +72,15 @@ def low_stock(
     current_user: dict = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    return get_low_stock_products(db)
+    return stock_products(db, low_only=True)
+
+
+@router.get("/current-stock", response_model=CurrentStockResponse)
+def current_stock(
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    return {"low_stock_threshold": LOW_STOCK_THRESHOLD, "items": stock_products(db)}
 
 
 @router.get(
@@ -82,3 +94,12 @@ def recent_sales(
     db: Session = Depends(get_db),
 ):
     return get_recent_sales(db, limit=limit)
+
+@router.get("/m5-weekly-trend")
+def m5_weekly_trend(
+    product_id: int | None = Query(default=None, gt=0),
+    run_id: str | None = Query(default=None, max_length=36),
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    return weekly_m5_trend(db, product_id, run_id)

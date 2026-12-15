@@ -5,12 +5,12 @@ export interface PurchaseOrder {
   id: number; order_number: string; recommendation_id: number; product_name: string; product_sku: string
   quantity: number; received_quantity: number; outstanding_quantity: number; cancelled_quantity: number
   status: OrderStatus; supplier_name: string | null; expected_on: string | null; ordered_on: string | null
-  overdue: boolean; cancellation_reason: string | null
+  is_m5_demo: boolean; overdue: boolean; cancellation_reason: string | null
   receipts: { id: number; quantity: number; received_on: string; reference: string; received_by_user_id: number }[]
 }
 export interface PurchaseCandidate {
   recommendation_id: number; product_name: string; product_sku: string; quantity: number
-  decision_date: string; block_reason: string | null
+  decision_date: string; is_m5_demo: boolean; block_reason: string | null
 }
 interface Page<T> { items: T[]; total: number }
 export const purchasingApi = {

@@ -20,13 +20,13 @@ import {
   Inventory as InventoryIcon,
   ShoppingCart as SalesIcon,
   TrendingUp as TrendingIcon,
-  Warning as WarningIcon,
 } from '@mui/icons-material'
 import { Link } from 'react-router-dom'
+import CurrentStock from '../components/dashboard/CurrentStock'
+import WeeklyM5Chart from '../components/dashboard/WeeklyM5Trend'
 import { dashboardApi } from '../api/dashboard'
 import type {
   DashboardSummaryResponse,
-  LowStockItem,
   RecentSaleItem,
   RevenueTrendItem,
   TopProductItem,
@@ -66,11 +66,11 @@ const Dashboard = () => {
   const [summary, setSummary] = useState<DashboardSummaryResponse | null>(null)
   const [revenueTrend, setRevenueTrend] = useState<RevenueTrendItem[]>([])
   const [topProducts, setTopProducts] = useState<TopProductItem[]>([])
-  const [lowStockItems, setLowStockItems] = useState<LowStockItem[]>([])
   const [recentSales, setRecentSales] = useState<RecentSaleItem[]>([])
 
   const [loading, setLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+  const [dashboardRevision, setDashboardRevision] = useState(0)
 
   const summaryCards = useMemo(
     () => [
@@ -89,11 +89,6 @@ const Dashboard = () => {
         value: String(summary?.orders_today ?? 0),
         icon: <SalesIcon />,
       },
-      {
-        title: 'Low Stock Items',
-        value: String(summary?.low_stock_count ?? 0),
-        icon: <WarningIcon />,
-      },
     ],
     [summary],
   )
@@ -107,20 +102,17 @@ const Dashboard = () => {
         summaryData,
         revenueTrendData,
         topProductsData,
-        lowStockData,
         recentSalesData,
       ] = await Promise.all([
         dashboardApi.getSummary(),
         dashboardApi.getRevenueTrend(7),
         dashboardApi.getTopProducts(5),
-        dashboardApi.getLowStock(),
         dashboardApi.getRecentSales(5),
       ])
 
       setSummary(summaryData)
       setRevenueTrend(revenueTrendData)
       setTopProducts(topProductsData)
-      setLowStockItems(lowStockData)
       setRecentSales(recentSalesData)
     } catch (error) {
       setErrorMessage(toErrorMessage(error))
@@ -164,7 +156,7 @@ const Dashboard = () => {
             <Button
               variant='outlined'
               size='small'
-              onClick={() => void loadDashboard()}
+              onClick={() => { void loadDashboard(); setDashboardRevision((value) => value + 1) }}
               disabled={loading}
             >
               Refresh
@@ -177,6 +169,9 @@ const Dashboard = () => {
         {errorMessage && <Alert severity='error'>{errorMessage}</Alert>}
       </Stack>
 
+      <CurrentStock refresh={dashboardRevision} />
+      <WeeklyM5Chart refresh={dashboardRevision} />
+
       {loading ? (
         <Paper elevation={0} sx={{ p: 4, borderRadius: 3 }}>
           <Stack direction='row' justifyContent='center' sx={{ py: 4 }}>
@@ -187,7 +182,7 @@ const Dashboard = () => {
         <>
           <Grid container spacing={3} sx={{ mb: 3 }}>
             {summaryCards.map((card) => (
-              <Grid key={card.title} size={{ xs: 12, sm: 6, md: 3 }}>
+              <Grid key={card.title} size={{ xs: 12, sm: 4 }}>
                 <Paper
                   elevation={0}
                   sx={{
@@ -306,44 +301,7 @@ const Dashboard = () => {
               </Paper>
             </Grid>
 
-            <Grid size={{ xs: 12, lg: 6 }}>
-              <Paper elevation={0} sx={{ p: 3, borderRadius: 3 }}>
-                <Typography variant='h6' sx={{ fontWeight: 700, mb: 2 }}>
-                  Low Stock Alerts
-                </Typography>
-
-                <TableContainer>
-                  <Table size='small'>
-                    <TableHead>
-                      <TableRow>
-                        <TableCell sx={{ fontWeight: 700 }}>Product</TableCell>
-                        <TableCell sx={{ fontWeight: 700 }} align='right'>
-                          Current Stock
-                        </TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {lowStockItems.length === 0 ? (
-                        <TableRow>
-                          <TableCell colSpan={2} sx={{ color: '#888888' }}>
-                            No low stock items.
-                          </TableCell>
-                        </TableRow>
-                      ) : (
-                        lowStockItems.map((item) => (
-                          <TableRow key={item.product_id} hover>
-                            <TableCell>{item.product_name}</TableCell>
-                            <TableCell align='right'>{item.current_stock}</TableCell>
-                          </TableRow>
-                        ))
-                      )}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              </Paper>
-            </Grid>
-
-            <Grid size={{ xs: 12, lg: 6 }}>
+            <Grid size={12}>
               <Paper elevation={0} sx={{ p: 3, borderRadius: 3 }}>
                 <Typography variant='h6' sx={{ fontWeight: 700, mb: 2 }}>
                   Recent Sales

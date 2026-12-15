@@ -1,3 +1,4 @@
+import { m5StockDate } from '../../utils/m5-scenario'
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -72,6 +73,8 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     }
   }
 
+  const m5Purchase = snapshot.mode === 'simulation' && snapshot.decision_date === m5StockDate
+    && snapshot.dataset_version?.startsWith('m5-')
   const history = decision && (
     <Stack spacing={1} role='status'>
       <Stack direction='row' alignItems='center' useFlexGap flexWrap='wrap' spacing={1}>
@@ -82,7 +85,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
       </Stack>
       <Typography variant='body2' color='text.secondary'>Recorded by user #{decision.user_id}</Typography>
       {decision.reason && <Typography sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{decision.reason}</Typography>}
-      {snapshot.mode === 'live' && status !== 'rejected' && decision.quantity > 0 && (
+      {(snapshot.mode === 'live' || m5Purchase) && status !== 'rejected' && decision.quantity > 0 && (
         <Button component={Link} to='/purchasing?tab=approved' sx={{ alignSelf: 'flex-start' }}>Open purchasing</Button>
       )}
     </Stack>
@@ -356,7 +359,9 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
                 <Typography variant='body2' color='text.secondary'>
                   {snapshot.mode === 'live'
                     ? 'An approved recommendation can become a purchase order. Inventory changes when goods arrive.'
-                    : 'Approval records the review of the forecast and stock assumptions.'}
+                    : m5Purchase
+                      ? 'A positive approval can be used to create a demo purchase order in Purchasing.'
+                      : 'Approval records the review of the forecast and stock assumptions.'}
                 </Typography>
                 <Grid container spacing={1.5}>
                   <Grid size={{ xs: 12, sm: 6 }}>

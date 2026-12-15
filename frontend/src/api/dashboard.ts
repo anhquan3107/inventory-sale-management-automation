@@ -2,13 +2,20 @@ import axiosInstance from '../api/axios'
 import { API_PATHS } from '../api/paths'
 import type {
   DashboardSummaryResponse,
-  LowStockItem,
+  CurrentStockResponse,
   RecentSaleItem,
   RevenueTrendItem,
   TopProductItem,
+  WeeklyM5Trend,
 } from '../types/dashboard'
 
 export const dashboardApi = {
+  async m5WeeklyTrend(productId: number | undefined, runId: string | undefined, signal: AbortSignal) {
+    return (await axiosInstance.get<WeeklyM5Trend>('/dashboard/m5-weekly-trend', {
+      params: { product_id: productId, run_id: runId }, signal,
+    })).data
+  },
+
   getSummary: async (): Promise<DashboardSummaryResponse> => {
     const response = await axiosInstance.get(API_PATHS.DASHBOARD.SUMMARY)
     return response.data
@@ -28,9 +35,8 @@ export const dashboardApi = {
     return response.data
   },
 
-  getLowStock: async (): Promise<LowStockItem[]> => {
-    const response = await axiosInstance.get(API_PATHS.DASHBOARD.LOW_STOCK)
-    return response.data
+  async currentStock(signal: AbortSignal) {
+    return (await axiosInstance.get<CurrentStockResponse>(API_PATHS.DASHBOARD.CURRENT_STOCK, { signal })).data
   },
 
   getRecentSales: async (limit = 5): Promise<RecentSaleItem[]> => {

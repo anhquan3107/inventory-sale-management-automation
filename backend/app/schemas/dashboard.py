@@ -27,6 +27,11 @@ class LowStockItem(BaseModel):
     current_stock: int
 
 
+class CurrentStockResponse(BaseModel):
+    low_stock_threshold: int
+    items: list[LowStockItem]
+
+
 class RecentSaleItem(BaseModel):
     sale_id: int
     total_amount: Decimal

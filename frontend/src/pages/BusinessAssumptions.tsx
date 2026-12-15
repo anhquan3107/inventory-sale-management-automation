@@ -31,7 +31,8 @@ export default function BusinessAssumptions() {
         </Typography>
         <Typography variant='body2' color='text.secondary' sx={{ mt: 1 }}>
           M5 recommendations use the saved May 16 stock balances. May 23 forecasts use more sales history, but the scenario has no saved stock balance for that date.
-          The historical stock balance is separate from purchase orders and deliveries recorded today.
+          An approved May 16 recommendation can be used to create a demo purchase order.
+          Deliveries from new orders update current inventory. The saved May 16 balance stays at 271 units.
         </Typography>
       </Paper>
 

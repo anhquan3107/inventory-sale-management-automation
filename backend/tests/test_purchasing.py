@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from io import StringIO
 import importlib.util
 from pathlib import Path
@@ -13,6 +13,7 @@ from alembic.operations import Operations
 from test_forecast_dss import DatabaseFixture
 from test_inventory_dss import add_forecast, add_run, POLICY, REVIEW_DATE
 from database.dependencies import get_db
+from models.forecast_evidence import ForecastCoverage
 from models.inventory import Inventory
 from models.inventory_log import InventoryLog
 from models.purchasing import GoodsReceipt, PurchaseOrder
@@ -21,6 +22,7 @@ from models.user import User
 from routers.decisions import router as decisions_router
 from routers.purchasing import router as purchasing_router
 from services.incoming_supply import incoming_orders
+from services.m5_stock import M5_STOCK_DATE, saved_m5_stock
 from services.replenishment import put_policy
 from utils.security.bearer import require_auth
 
@@ -132,6 +134,39 @@ class PurchasingTests(DatabaseFixture):
         self.assertEqual(incoming_orders(self.db, self.pid), [])
         self.assertEqual(self.draft(rec)["status"], "cancelled")
         self.receipt(order, 1, "other", "DN-002", 409)
+
+    def test_approved_m5_demo_purchase_changes_current_stock_only_when_received(self):
+        self.db.add(ForecastCoverage(
+            product_id=self.pid, observed_from=date(2011, 1, 29), observed_through=date(2016, 5, 22),
+            source="m5", dataset_version="m5-test", configuration={"store_id": "CA_1"},
+        ))
+        self.db.add(InventoryLog(
+            product_id=self.pid, log_type="M5_REPLAY", change_quantity=-4, quantity_before=34, quantity_after=30,
+            log_date=datetime.combine(M5_STOCK_DATE - timedelta(days=1), time.min, timezone.utc),
+        ))
+        self.run = add_run(self.db, "m5-purchase-test", [self.pid], review_date=M5_STOCK_DATE)
+        add_forecast(self.db, self.run, self.pid)
+        self.db.commit()
+        rec = self.post("/decisions/generate", {
+            "request_key": "m5-purchase-test", "run_id": self.run.run_id, "product_id": self.pid,
+        })
+        self.assertEqual(rec["snapshot"]["on_hand"], 30)
+        self.assertEqual(self.client.get("/purchasing/candidates").json()["items"], [])
+        response = self.client.patch(f"/decisions/recommendations/{rec['id']}", json={"action": "approved"})
+        self.assertEqual(response.status_code, 200, response.text)
+        candidate, = self.client.get("/purchasing/candidates").json()["items"]
+        self.assertTrue(candidate["is_m5_demo"])
+        self.assertIsNone(candidate["block_reason"])
+        draft = self.draft(rec)
+        self.assertTrue(draft["is_m5_demo"])
+        self.assertEqual(self.client.get("/purchasing/candidates").json()["items"], [])
+        order = self.place(draft)
+        self.assertEqual(self.stock(), 80)
+        self.assertEqual(self.receipt(order, 5)["status"], "partially_received")
+        full = self.receipt(order, order["quantity"] - 5, "receipt-2", "DN-002")
+        self.assertEqual(full["status"], "received")
+        self.assertEqual(self.stock(), 80 + order["quantity"])
+        self.assertEqual(saved_m5_stock(self.db, self.pid), 30)
 
     def test_ineligible_sources_and_authorization(self):
         for action, mode, quantity in ((None, "live", 0), ("rejected", "live", 0),

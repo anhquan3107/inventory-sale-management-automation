@@ -1,29 +1,49 @@
 from datetime import date, datetime, timezone
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
+from models.forecast_evidence import ForecastCoverage
 from models.inventory import Inventory
 from models.inventory_log import InventoryLog
 from models.product import Product
 from models.purchasing import GoodsReceipt, PurchaseOrder
 from models.replenishment import InventoryRecommendation, RecommendationDecision, ReplenishmentPolicy
 from services.incoming_supply import incoming_orders
+from services.m5_stock import M5_STOCK_DATE, is_m5_stock_product, saved_m5_stock
+
+
+def is_m5_purchase(db: Session, recommendation: InventoryRecommendation) -> bool:
+    snapshot = recommendation.snapshot or {}
+    return (snapshot.get("mode") == "simulation"
+            and snapshot.get("decision_date") == M5_STOCK_DATE.isoformat()
+            and is_m5_stock_product(db, recommendation.product_id))
 
 
 def source_issue(db: Session, recommendation: InventoryRecommendation, decision: RecommendationDecision | None) -> str | None:
     snapshot = recommendation.snapshot or {}
-    if snapshot.get("mode") != "live":
-        return "Only operational recommendations can create purchase orders; simulations are excluded"
+    demo = is_m5_purchase(db, recommendation)
+    if not demo and snapshot.get("mode") != "live":
+        return "Use an operational approval or a recommendation from the saved May 16 M5 stock"
+    if snapshot.get("archived"):
+        return "This recommendation is archived"
     if recommendation.status not in ("approved", "modified") or decision is None or decision.action != recommendation.status:
         return "Approve or modify the recommendation in the decision inbox first"
     if decision.quantity <= 0:
         return "A positive reviewed quantity is required"
-    try:
-        age = (date.today() - date.fromisoformat(snapshot["decision_date"])).days
-    except (KeyError, TypeError, ValueError):
-        return "A dated operational assessment is required"
-    if not 0 <= age < 7:
-        return "Assessment is outside its weekly review period; prepare and review a new recommendation"
+    if demo:
+        try:
+            saved_stock = saved_m5_stock(db, recommendation.product_id)
+        except ValueError as error:
+            return str(error)
+        if saved_stock != snapshot.get("on_hand"):
+            return "Generate a new recommendation using the saved May 16 balance"
+    else:
+        try:
+            age = (date.today() - date.fromisoformat(snapshot["decision_date"])).days
+        except (KeyError, TypeError, ValueError):
+            return "A dated operational assessment is required"
+        if not 0 <= age < 7:
+            return "Assessment is outside its weekly review period; prepare and review a new recommendation"
     product = db.get(Product, recommendation.product_id)
     policy = db.get(ReplenishmentPolicy, recommendation.product_id)
     stock = db.scalar(select(Inventory).where(Inventory.product_id == recommendation.product_id))
@@ -31,7 +51,10 @@ def source_issue(db: Session, recommendation: InventoryRecommendation, decision:
         return "Product is no longer active"
     if policy is None or {c.name: getattr(policy, c.name) for c in policy.__table__.columns} != snapshot.get("policy"):
         return "Policy changed; prepare and review a new recommendation"
-    if stock is None or stock.quantity_on_hand != snapshot.get("on_hand") or incoming_orders(db, product.id) != snapshot.get("incoming_orders", []):
+    if stock is None:
+        return "Initialize inventory before creating a purchase order"
+    if not demo and (stock.quantity_on_hand != snapshot.get("on_hand")
+                     or incoming_orders(db, product.id) != snapshot.get("incoming_orders", [])):
         return "Inventory or incoming supply changed; prepare and review a new recommendation"
     if decision.quantity < policy.minimum_order_quantity or decision.quantity % policy.pack_size:
         return "Reviewed quantity must respect MOQ and pack size"
@@ -40,8 +63,12 @@ def source_issue(db: Session, recommendation: InventoryRecommendation, decision:
 
 def serialize_order(db: Session, row: PurchaseOrder) -> dict:
     product = db.get(Product, row.product_id)
+    recommendation = db.get(InventoryRecommendation, row.recommendation_id)
+    demo = recommendation is not None and (
+        recommendation.snapshot.get("mode") == "historical_sandbox" or is_m5_purchase(db, recommendation))
     receipts = list(db.scalars(select(GoodsReceipt).where(GoodsReceipt.purchase_order_id == row.id).order_by(GoodsReceipt.id)))
     return {**{c.name: getattr(row, c.name) for c in row.__table__.columns},
+            "is_m5_demo": demo,
             "order_number": f"PO-{row.id:06d}", "product_name": product.name, "product_sku": product.sku,
             "outstanding_quantity": row.quantity - row.received_quantity if row.status != "cancelled" else 0,
             "cancelled_quantity": row.quantity - row.received_quantity if row.status == "cancelled" else 0,
@@ -59,17 +86,25 @@ def list_orders(db: Session, status: str | None, limit: int, offset: int) -> dic
 
 
 def purchasing_candidates(db: Session, limit: int, offset: int) -> dict:
+    snapshot = InventoryRecommendation.snapshot
+    from_m5 = select(ForecastCoverage.product_id).where(
+        ForecastCoverage.product_id == InventoryRecommendation.product_id,
+        ForecastCoverage.source == "m5", ForecastCoverage.configuration["store_id"].as_string() == "CA_1",
+    ).exists()
     query = select(InventoryRecommendation, RecommendationDecision, Product).join(
         RecommendationDecision, RecommendationDecision.recommendation_id == InventoryRecommendation.id).join(
         Product, Product.id == InventoryRecommendation.product_id).where(
         InventoryRecommendation.status.in_(("approved", "modified")), RecommendationDecision.quantity > 0,
-        InventoryRecommendation.snapshot["mode"].as_string() == "live",
+        snapshot["archived"].as_boolean().is_not(True),
+        or_(snapshot["mode"].as_string() == "live",
+            and_(snapshot["mode"].as_string() == "simulation",
+                 snapshot["decision_date"].as_string() == M5_STOCK_DATE.isoformat(), from_m5)),
         ~select(PurchaseOrder.id).where(PurchaseOrder.recommendation_id == InventoryRecommendation.id).exists())
     total = db.scalar(select(func.count()).select_from(query.subquery()))
     rows = db.execute(query.order_by(InventoryRecommendation.id.desc()).limit(limit).offset(offset))
     return {"total": total, "items": [{"recommendation_id": row.id, "product_name": product.name,
             "product_sku": product.sku, "quantity": decision.quantity, "decision_date": row.snapshot.get("decision_date"),
-            "block_reason": source_issue(db, row, decision)} for row, decision, product in rows]}
+            "is_m5_demo": is_m5_purchase(db, row), "block_reason": source_issue(db, row, decision)} for row, decision, product in rows]}
 
 
 def create_draft(db: Session, recommendation_id: int, user_id: int) -> dict:

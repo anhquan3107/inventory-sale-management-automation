@@ -16,10 +16,15 @@ export interface TopProductItem {
   total_quantity_sold: number
 }
 
-export interface LowStockItem {
+export interface StockItem {
   product_id: number
   product_name: string
   current_stock: number
+}
+
+export interface CurrentStockResponse {
+  low_stock_threshold: number
+  items: StockItem[]
 }
 
 export interface RecentSaleItem {
@@ -27,4 +32,11 @@ export interface RecentSaleItem {
   total_amount: string
   sales_channel: string
   created_at: string
+}
+
+export interface WeeklyM5Trend {
+  products: { id: number; name: string }[]
+  runs: { id: string; date: string }[]
+  weeks: { week: string; actual: number | null; forecast: number | null }[]
+  outstanding_units: number
 }

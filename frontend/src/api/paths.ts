@@ -35,7 +35,7 @@ export const API_PATHS = {
     SUMMARY: '/dashboard/summary',
     REVENUE_TREND: '/dashboard/revenue-trend',
     TOP_PRODUCTS: '/dashboard/top-products',
-    LOW_STOCK: '/dashboard/low-stock',
+    CURRENT_STOCK: '/dashboard/current-stock',
     RECENT_SALES: '/dashboard/recent-sales',
   },
   FORECAST: {

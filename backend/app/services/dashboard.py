@@ -101,7 +101,7 @@ def get_top_products(db: Session, limit: int = 5) -> list[dict]:
     ]
 
 
-def get_low_stock_products(db: Session) -> list[dict]:
+def stock_products(db: Session, *, low_only: bool = False) -> list[dict]:
     stmt = (
         select(
             Inventory.product_id,
@@ -109,9 +109,11 @@ def get_low_stock_products(db: Session) -> list[dict]:
             Inventory.quantity_on_hand.label("current_stock"),
         )
         .join(Product, Inventory.product_id == Product.id)
-        .where(Inventory.quantity_on_hand <= LOW_STOCK_THRESHOLD)
-        .order_by(Inventory.quantity_on_hand.asc())
+        .order_by(Inventory.quantity_on_hand.asc(), Product.name, Product.id)
     )
+
+    if low_only:
+        stmt = stmt.where(Inventory.quantity_on_hand <= LOW_STOCK_THRESHOLD)
 
     rows = db.execute(stmt).all()
 
