@@ -14,6 +14,7 @@ from services.incoming_supply import incoming_orders, weekly_receipts
 from services.m5_stock import M5_STOCK_DATE, is_m5_stock_product, saved_m5_stock
 from services.safety_stock import safety_stock_estimate
 from services.recommendation_diagnostics import DIAGNOSTICS_RULES_VERSION, diagnose_recommendation
+from services.recommendation_financials import financial_impact
 from services.replenishment_forecast import forecast_eligibility_issue, live_forecast_issue, load_weekly_evidence, weekly_run_issue
 
 
@@ -190,7 +191,15 @@ def serialize_recommendation(row, decision=None, product=None, policy=None, stoc
     evidence_available = has_review_evidence(snapshot, diagnostics)
     supply = incoming_orders(db, row.product_id) if db is not None and snapshot_mode(snapshot) == "live" else []
     actions, reason = review_options(row, evidence_available, product, policy, stock, supply)
-    result["snapshot"] = {**snapshot, "diagnostics": diagnostics}
+    response_snapshot = {**snapshot, "diagnostics": diagnostics}
+    if "financial_impact" not in snapshot and product is not None:
+        plan = snapshot.get("result")
+        response_snapshot["financial_impact"] = financial_impact(
+            product.unit_price, row.suggested_quantity, snapshot.get("on_hand"),
+            plan.get("target_stock") if isinstance(plan, dict) else None, diagnostics,
+            price_source="current_catalog",
+        )
+    result["snapshot"] = response_snapshot
     result["evidence_available"] = evidence_available
     result["allowed_review_actions"] = actions
     result["review_block_reason"] = reason
@@ -326,6 +335,7 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
     buffer = safety_stock_estimate(policy, accuracy.rmse)
     result = calculate_replenishment([row.predicted_quantity for row in forecasts], on_hand, receipts,
                                       {**values, "safety_stock": buffer["units"]})
+    diagnostics = diagnose_recommendation(result, [f.period_start for f in forecasts], policy.lead_time_weeks)
     snapshot = {"request": payload, "policy": values, "on_hand": on_hand,
                 "incoming_orders": supply, "receipts": receipts, "safety_stock": buffer,
                 "committed": 0, "commitment_assumption": "Completed sales already deducted; reservations unsupported",
@@ -334,8 +344,11 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
                              for f in forecasts],
                 "model": accuracy.selected_model, "dataset_version": accuracy.details.get("dataset_version"),
                 "result": result, "policy_type": "weekly_periodic_review_v1",
-                "diagnostics": diagnose_recommendation(result, [f.period_start for f in forecasts],
-                                                       policy.lead_time_weeks),
+                "diagnostics": diagnostics,
+                "financial_impact": financial_impact(
+                    product.unit_price, result["suggested_quantity"], on_hand, result["target_stock"],
+                    diagnostics, price_source="at_generation",
+                ),
                 "warning": "Advisory only. No purchase order or stock mutation. Receipt timing is weekly."}
     if stock_basis:
         snapshot["stock_basis"] = stock_basis

@@ -17,6 +17,8 @@ export default function BusinessAssumptions() {
         <Typography>This import covers 1,936 sales days, from January 29, 2011 through May 22, 2016.
           M5 records units sold per product per day and a weekly selling price. The app groups sales into
           one order per store per day and calculates revenue from units sold and the weekly price.</Typography>
+        <Typography sx={{ mt: 1.5 }}>Recommendation estimates use the catalog selling price for revenue at risk
+          and as a proxy for order cost and the value of stock above target.</Typography>
         <Typography sx={{ mt: 1.5 }}>Sales channel is assumed to be offline (in-store) for all M5 sales.
           M5 does not identify whether customers purchased in-store or online.</Typography>
         <Stack direction='row' spacing={1} useFlexGap flexWrap='wrap' sx={{ mt: 2 }}>

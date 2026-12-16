@@ -150,6 +150,16 @@ export interface InventoryExceptionPage extends ExceptionScope {
   items: InventoryException[]
 }
 
+export interface RecommendationFinancialImpact {
+  unit_price: string
+  price_source: 'at_generation' | 'current_catalog'
+  order_cost: string
+  revenue_at_risk: string | null
+  excess_stock_value: string | null
+  first_shortage_units: string | null
+  excess_on_hand_units: string | null
+}
+
 export interface Recommendation {
   id: number
   product_id: number
@@ -166,6 +176,7 @@ export interface Recommendation {
     request: RecommendationRequest
     policy: ReplenishmentPolicy
     safety_stock?: SafetyStockEstimate
+    financial_impact?: RecommendationFinancialImpact | null
     on_hand: number
     stock_basis?: string
     decision_date: string

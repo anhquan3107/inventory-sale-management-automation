@@ -8,7 +8,7 @@ import {
 import { isAxiosError } from 'axios'
 import { decisionApi } from '../../api/decision'
 import { apiErrorMessage } from '../../api/errors'
-import type { DecisionAction, Recommendation } from '../../types/replenishment'
+import type { DecisionAction, Recommendation, RecommendationFinancialImpact } from '../../types/replenishment'
 import { formatDay, formatQuantity, formatTimestamp, integerInRange, modelLabel, weekLabel } from '../../utils/format'
 
 interface Props {
@@ -22,6 +22,46 @@ const actionLabels: Record<DecisionAction, string> = {
   approved: 'Approve suggested order',
   modified: 'Modify quantity',
   rejected: 'Reject recommendation',
+}
+
+const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+const formatAmount = (value: string | null) => value === null ? 'Unavailable' : money.format(Number(value))
+
+function FinancialImpact({ estimate }: { estimate?: RecommendationFinancialImpact | null }) {
+  if (!estimate) return null
+
+  const metrics = [
+    { label: 'Estimated order cost', amount: estimate.order_cost, basis: 'Suggested order units × unit price' },
+    {
+      label: 'Revenue at risk', amount: estimate.revenue_at_risk,
+      basis: estimate.first_shortage_units === null ? 'Shortage projection unavailable'
+        : `${formatQuantity(estimate.first_shortage_units)} units short in the first shortage week × unit price`,
+    },
+    {
+      label: 'Tied-up stock value', amount: estimate.excess_stock_value,
+      basis: estimate.excess_on_hand_units === null ? 'Target stock unavailable'
+        : `${formatQuantity(estimate.excess_on_hand_units)} on-hand units above target × unit price`,
+    },
+  ]
+
+  return (
+    <Paper component='section' aria-labelledby='financial-impact-heading' variant='outlined' sx={{ p: 2, borderRadius: 2 }}>
+      <Typography id='financial-impact-heading' variant='h6' component='h3' gutterBottom>Financial impact</Typography>
+      <Grid container spacing={2}>
+        {metrics.map(({ label, amount, basis }) => (
+          <Grid key={label} size={{ xs: 12, sm: 4 }}>
+            <Typography variant='body2' color='text.secondary'>{label}</Typography>
+            <Typography variant='h6'>{formatAmount(amount)}</Typography>
+            <Typography variant='caption' color='text.secondary'>{basis}</Typography>
+          </Grid>
+        ))}
+      </Grid>
+      <Typography variant='body2' color='text.secondary' sx={{ mt: 1.5 }}>
+        {estimate.price_source === 'at_generation' ? 'Unit price saved with this recommendation' : 'Current catalog price used for this older recommendation'}
+        {' · '}{formatAmount(estimate.unit_price)} per unit. Selling price is used as a proxy for purchase cost and stock value.
+      </Typography>
+    </Paper>
+  )
 }
 
 export default function RecommendationDetail({ recommendation, productLabel, onUpdate, onClose }: Props) {
@@ -137,6 +177,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
           <Stack spacing={2}>
             <Typography variant='body1' sx={{ overflowWrap: 'anywhere' }}>{productLabel}</Typography>
             <Alert severity='warning'>{reviewBlockReason ?? 'This historical snapshot has incomplete evidence.'}</Alert>
+            <FinancialImpact estimate={snapshot.financial_impact} />
             {reviewAction ? (
               <Stack id='recommendation-review-form' component='form' onSubmit={review}>
                 {reasonField}
@@ -221,6 +262,8 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
               </Grid>
             </Grid>
           </Paper>
+
+          <FinancialImpact estimate={snapshot.financial_impact} />
 
           {snapshot.mode === 'live' && !!snapshot.incoming_orders?.length && (
             <Alert severity='info'>Incoming supply: {snapshot.incoming_orders.map((order) =>

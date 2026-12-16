@@ -132,6 +132,12 @@ class RecommendationFlowTests(DatabaseFixture):
         recommendation_id = recommendation["id"]
         self.assertEqual(recommendation["status"], "pending")
         self.assertEqual(recommendation["snapshot"]["diagnostics"]["first_shortage_quantity"], "15.89")
+        estimate = recommendation["snapshot"]["financial_impact"]
+        self.assertEqual(estimate["order_cost"], "312.00")
+        self.assertEqual(estimate["revenue_at_risk"], "31.78")
+        self.assertEqual(estimate["excess_stock_value"], "0.00")
+        self.db.get(Product, product_id).unit_price = Decimal("3.00")
+        self.db.commit()
         self.assertEqual(generate_recommendation(self.db, payload, 1)["id"], recommendation_id)
         with self.assertRaisesRegex(ValueError, "different inputs"):
             generate_recommendation(self.db, {**payload, "simulated_on_hand": 51}, 1)
@@ -396,11 +402,15 @@ class ExceptionApiTests(DatabaseFixture):
         generated = self.generate("old-snapshot-run", product_id, "old-snapshot")
         row = self.db.get(InventoryRecommendation, generated["id"])
         path = f"/decisions/recommendations/{row.id}"
-        old_snapshot = {key: value for key, value in row.snapshot.items() if key != "diagnostics"}
+        old_snapshot = {key: value for key, value in row.snapshot.items() if key not in {"diagnostics", "financial_impact"}}
         row.snapshot = old_snapshot
         self.db.commit()
 
-        self.assertEqual(self.client.get(path).json()["snapshot"]["diagnostics"]["first_shortage_quantity"], "15.89")
+        restored = self.client.get(path).json()["snapshot"]
+        self.assertEqual(restored["diagnostics"]["first_shortage_quantity"], "15.89")
+        self.assertEqual(restored["financial_impact"]["price_source"], "current_catalog")
+        self.assertEqual(restored["financial_impact"]["revenue_at_risk"], "31.78")
+        self.assertNotIn("financial_impact", row.snapshot)
         self.assertEqual(self.exceptions("old-snapshot-run")["items"][0]["classification"], "shortage_within_lead_time")
         self.assertNotIn("diagnostics", row.snapshot)
 
@@ -412,6 +422,10 @@ class ExceptionApiTests(DatabaseFixture):
         self.assertEqual(self.client.get(path).json()["snapshot"]["diagnostics"]["status"], "unsupported_snapshot")
         self.assertEqual(self.client.patch(path, json={"action": "approved"}).status_code, 409)
         self.assertEqual(self.client.patch(path, json={"action": "rejected"}).status_code, 200)
+        excess = self.generate("old-snapshot-run", product_id, "excess-stock", 300)["snapshot"]["financial_impact"]
+        self.assertEqual(excess["order_cost"], "0.00")
+        self.assertEqual(excess["revenue_at_risk"], "0.00")
+        self.assertEqual(excess["excess_stock_value"], "164.66")
 
     def test_inactive_and_stale_recommendations_and_authorization(self):
         product_id = self.product().id
