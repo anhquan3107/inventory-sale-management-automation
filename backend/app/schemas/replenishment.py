@@ -28,6 +28,15 @@ class ForecastEligibility(BaseModel):
     live_reason: str | None
 
 
+class SafetyStockEstimate(BaseModel):
+    mode: Literal["fixed", "service_level"]
+    units: int
+    service_level: Literal[90, 95, 99] | None = None
+    weekly_rmse: str | None = None
+    z_score: str | None = None
+    error_source: Literal["held_out_weekly_test_rmse"] | None = None
+
+
 class ReplenishmentForecastResponse(BaseModel):
     run_id: str
     product_ids: list[int] = Field(default_factory=list)
@@ -35,6 +44,7 @@ class ReplenishmentForecastResponse(BaseModel):
     as_of_date: date | None
     accuracy: ReplenishmentForecastAccuracy | None
     predictions: list[ReplenishmentForecastPrediction]
+    safety_stock: SafetyStockEstimate | None = None
     eligibility: ForecastEligibility
 
 
@@ -42,6 +52,7 @@ class PolicyRequest(BaseModel):
     lead_time_weeks: int = Field(ge=1, le=25)
     review_interval_weeks: int = Field(default=1, ge=1, le=25)
     safety_stock: int = Field(default=0, ge=0)
+    service_level: Literal[90, 95, 99] | None = None
     minimum_order_quantity: int = Field(default=0, ge=0)
     pack_size: int = Field(default=1, ge=1)
 

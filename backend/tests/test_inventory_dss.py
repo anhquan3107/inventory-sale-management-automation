@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import unittest
 
@@ -10,13 +10,16 @@ from sqlalchemy import func, select
 
 from database.dependencies import get_db
 from models.forecast_accuracy import ForecastAccuracy
+from models.forecast_evidence import ForecastCoverage
 from models.forecast_prediction import ForecastPrediction
 from models.forecast_run import ForecastRun
 from models.inventory import Inventory
+from models.inventory_log import InventoryLog
 from models.product import Product
 from models.replenishment import InventoryRecommendation, RecommendationDecision
 from models.user import User
 from routers.decisions import router
+from services.m5_stock import M5_STOCK_DATE
 from services.recommendation_diagnostics import diagnose_recommendation
 from services.replenishment import calculate_replenishment, generate_recommendation, put_policy, review_recommendation
 from utils.security.bearer import require_auth
@@ -178,6 +181,42 @@ class ExceptionApiTests(DatabaseFixture):
         response = self.client.get("/decisions/exceptions", params={"run_id": run_id, **params})
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
+
+    def test_m5_policy_edit_applies_weekly_rmse_to_safety_stock_on_same_run(self):
+        pid = self.product().id
+        self.db.add(ForecastCoverage(product_id=pid, observed_from=date(2011, 1, 29),
+            observed_through=date(2016, 5, 22), source="m5", dataset_version="m5-test",
+            configuration={"store_id": "CA_1"}))
+        self.db.add(InventoryLog(product_id=pid, change_quantity=-1, quantity_before=31,
+            quantity_after=30, log_type="M5_REPLAY", log_date=datetime(2016, 5, 15, tzinfo=timezone.utc)))
+        run = add_run(self.db, "service-level-run", [pid], review_date=M5_STOCK_DATE)
+        add_forecast(self.db, run, pid)
+        self.db.commit()
+        put_policy(self.db, pid, POLICY)
+        request = {"product_id": pid, "run_id": run.run_id, "request_key": f"m5-batch:{run.run_id}:{pid}"}
+        original = self.client.post("/decisions/generate", json=request)
+        self.assertEqual(original.status_code, 200, original.text)
+        self.assertEqual(original.json()["snapshot"]["safety_stock"], {"mode": "fixed", "units": 20})
+
+        saved = self.client.put(f"/decisions/policies/{pid}", json={**POLICY, "service_level": 95})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["service_level"], 95)
+        missing = self.client.post("/decisions/generate", json=request)
+        self.assertEqual(missing.status_code, 409)
+        self.assertIn("requires weekly test RMSE", missing.json()["detail"])
+        accuracy = self.db.scalar(select(ForecastAccuracy).where(ForecastAccuracy.run_ref_id == run.id))
+        accuracy.rmse = Decimal("10")
+        self.db.commit()
+        preview = self.client.get("/decisions/weekly-forecast", params={"product_id": pid, "run_id": run.run_id})
+        self.assertEqual(preview.json()["safety_stock"]["units"], 29)
+        changed = self.client.post("/decisions/generate", json=request)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertNotEqual(changed.json()["id"], original.json()["id"])
+        self.assertEqual(changed.json()["snapshot"]["policy"]["safety_stock"], 20)
+        self.assertEqual(changed.json()["snapshot"]["safety_stock"]["units"], 29)
+        self.assertEqual(changed.json()["snapshot"]["result"]["target_stock"], "226.67")
+        self.assertEqual(changed.json()["suggested_quantity"], 204)
+        self.assertEqual(self.client.post("/decisions/generate", json=request).json()["id"], changed.json()["id"])
 
     def test_supported_versions_generate_classify_and_review(self):
         product_id = self.product().id

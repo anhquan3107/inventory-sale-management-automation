@@ -12,6 +12,7 @@ from schemas.replenishment import DecisionAction
 from services.forecast_engine import resolve_run
 from services.incoming_supply import incoming_orders, weekly_receipts
 from services.m5_stock import M5_STOCK_DATE, is_m5_stock_product, saved_m5_stock
+from services.safety_stock import safety_stock_estimate
 from services.recommendation_diagnostics import DIAGNOSTICS_RULES_VERSION, diagnose_recommendation
 from services.replenishment_forecast import forecast_eligibility_issue, live_forecast_issue, load_weekly_evidence, weekly_run_issue
 
@@ -57,7 +58,11 @@ def calculate_replenishment(
 
 
 def policy_dict(policy):
-    return {c.name: getattr(policy, c.name) for c in ReplenishmentPolicy.__table__.columns}
+    values = {c.name: getattr(policy, c.name) for c in ReplenishmentPolicy.__table__.columns}
+    # Existing fixed-stock snapshots have no service_level field.
+    if values["service_level"] is None:
+        values.pop("service_level")
+    return values
 
 
 def put_policy(db: Session, product_id: int, values: dict):
@@ -86,6 +91,8 @@ def snapshot_diagnostics(snapshot: dict | None) -> dict:
         return saved
     try:
         policy = snapshot["policy"]
+        if "safety_stock" in snapshot:
+            policy = {**policy, "safety_stock": snapshot["safety_stock"]["units"]}
         forecasts = snapshot["forecast"]
         periods = [date.fromisoformat(point["period_start"]) for point in forecasts]
         quantities = [Decimal(point["quantity"]) for point in forecasts]
@@ -117,6 +124,7 @@ def get_weekly_forecast(db: Session, product_id: int, run_id: str | None) -> dic
         "as_of_date": run.as_of_date,
         "accuracy": accuracy,
         "predictions": predictions,
+        "safety_stock": None if reason else safety_stock_estimate(policy, accuracy.rmse),
         "eligibility": {"reason": reason, "live_reason": live_forecast_issue(run, date.today())},
     }
 
@@ -261,8 +269,16 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
     product = db.scalar(select(Product).where(Product.id == payload["product_id"]).with_for_update())
     if product is None or not product.is_active:
         raise ValueError("Active product not found")
+    policy = db.scalar(select(ReplenishmentPolicy).where(
+        ReplenishmentPolicy.product_id == product.id).with_for_update())
+    request_key = payload["request_key"]
     existing = db.scalar(select(InventoryRecommendation).where(
-        InventoryRecommendation.request_key == payload["request_key"]))
+        InventoryRecommendation.request_key == request_key))
+    if (existing and policy and request_key == f"m5-batch:{payload['run_id']}:{product.id}"
+            and (existing.snapshot or {}).get("policy") != policy_dict(policy)):
+        # Reusing an M5 forecast after a policy edit should create a new assessment.
+        request_key = f"{request_key}:p{policy.version}"
+        existing = db.scalar(select(InventoryRecommendation).where(InventoryRecommendation.request_key == request_key))
     if existing:
         snapshot = existing.snapshot if isinstance(existing.snapshot, dict) else {}
         saved_request = snapshot.get("request")
@@ -279,8 +295,6 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
     run = resolve_run(db, payload["run_id"])
     if issue := weekly_run_issue(run):
         raise ValueError(issue)
-    policy = db.scalar(select(ReplenishmentPolicy).where(
-        ReplenishmentPolicy.product_id == product.id).with_for_update())
     accuracy, forecasts = load_weekly_evidence(db, run.id, product.id)
     issue = forecast_eligibility_issue(run, accuracy, forecasts, policy)
     if issue:
@@ -309,10 +323,11 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
             raise ValueError("Enter the on-hand stock assumption for this review.")
     values = policy_dict(policy)
     receipts = weekly_receipts(supply, run.as_of_date) if payload["mode"] == "live" else payload["simulated_receipts"]
-    result = calculate_replenishment([row.predicted_quantity for row in forecasts], on_hand,
-                                      receipts, values)
+    buffer = safety_stock_estimate(policy, accuracy.rmse)
+    result = calculate_replenishment([row.predicted_quantity for row in forecasts], on_hand, receipts,
+                                      {**values, "safety_stock": buffer["units"]})
     snapshot = {"request": payload, "policy": values, "on_hand": on_hand,
-                "incoming_orders": supply, "receipts": receipts,
+                "incoming_orders": supply, "receipts": receipts, "safety_stock": buffer,
                 "committed": 0, "commitment_assumption": "Completed sales already deducted; reservations unsupported",
                 "decision_date": run.as_of_date.isoformat(), "mode": payload["mode"],
                 "forecast": [{"period_start": f.period_start.isoformat(), "quantity": str(f.predicted_quantity)}
@@ -324,7 +339,7 @@ def generate_recommendation(db: Session, payload: dict, user_id: int):
                 "warning": "Advisory only. No purchase order or stock mutation. Receipt timing is weekly."}
     if stock_basis:
         snapshot["stock_basis"] = stock_basis
-    row = InventoryRecommendation(request_key=payload["request_key"], run_ref_id=run.id,
+    row = InventoryRecommendation(request_key=request_key, run_ref_id=run.id,
                                   product_id=product.id, snapshot=snapshot,
                                   suggested_quantity=result["suggested_quantity"], action=result["action"],
                                   status="pending", created_by_user_id=user_id)

@@ -162,11 +162,17 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     .sort(([first], [second]) => first - second)
   const zeroOrderWithShortage = recommendation.suggested_quantity === 0 && result.stockout_risk
 
+  const buffer = snapshot.safety_stock
+  const safetyUnits = buffer?.units ?? policy.safety_stock
   const policyFacts = [
     ['Lead time', weekLabel(policy.lead_time_weeks)],
     ['Review interval', weekLabel(policy.review_interval_weeks)],
     ['Lead-time demand', `${formatQuantity(result.lead_time_demand)} units`],
-    ['Safety stock', `${formatQuantity(policy.safety_stock)} units`],
+    ['Safety stock', `${formatQuantity(safetyUnits)} units${buffer?.mode === 'service_level' ? ` · ${buffer.service_level}% service level` : ''}`],
+    ...(buffer?.mode === 'service_level' ? [
+      ['Weekly test RMSE', `${formatQuantity(buffer.weekly_rmse)} units`],
+      ['Safety factor', formatQuantity(buffer.z_score)],
+    ] : []),
     ['Minimum order / pack size', `${formatQuantity(policy.minimum_order_quantity)} / ${formatQuantity(policy.pack_size)} units`],
     ...(snapshot.stock_basis ? [['Stock source', snapshot.stock_basis] as const] : []),
     ['Demand model', snapshot.model ? modelLabel(snapshot.model) : 'Unavailable'],
@@ -203,7 +209,7 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
                 <Typography variant='body2' color='text.secondary'>Target stock</Typography>
                 <Typography variant='h6'>{formatQuantity(result.target_stock)} units</Typography>
                 <Typography variant='body2' color='text.secondary'>
-                  {formatQuantity(result.protection_demand)} forecast + {formatQuantity(policy.safety_stock)} safety
+                  {formatQuantity(result.protection_demand)} forecast + {formatQuantity(safetyUnits)} safety
                 </Typography>
               </Grid>
               <Grid size={{ xs: 12, sm: 4 }}>

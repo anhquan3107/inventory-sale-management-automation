@@ -70,7 +70,7 @@ def seed_policies(db, product_ids):
         existing = db.get(ReplenishmentPolicy, pid)
         if existing is None:
             db.add(ReplenishmentPolicy(product_id=pid, version=2 if item == "FOODS_1_002" else 1, **values))
-        elif any(getattr(existing, field) != value for field, value in values.items()):
+        elif existing.service_level is not None or any(getattr(existing, field) != value for field, value in values.items()):
             raise ValueError(f"{item} has a different replenishment policy. Use a fresh local database.")
     db.flush()
 

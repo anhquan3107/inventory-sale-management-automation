@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react'
-import { Alert, Button, Grid, InputAdornment, Paper, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Button, Grid, InputAdornment, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
 import { decisionApi } from '../../api/decision'
 import { apiErrorMessage } from '../../api/errors'
-import type { PolicyValues, ReplenishmentPolicy } from '../../types/replenishment'
+import type { PolicyValues, ReplenishmentPolicy, ServiceLevel } from '../../types/replenishment'
 import { integerInRange, weekLabel } from '../../utils/format'
 
 const defaults: PolicyValues = {
@@ -29,6 +29,7 @@ function draftFor(policy?: ReplenishmentPolicy): Draft {
     lead_time_weeks: String(values.lead_time_weeks),
     review_interval_weeks: String(values.review_interval_weeks),
     safety_stock: String(values.safety_stock),
+    service_level: values.service_level?.toString() ?? '',
     minimum_order_quantity: String(values.minimum_order_quantity),
     pack_size: String(values.pack_size),
   }
@@ -47,7 +48,10 @@ export default function PolicyForm({ productId, policy, onSave, onDirtyChange }:
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
   const original = draftFor(policy)
-  const dirty = fields.some(({ key }) => draft[key] !== original[key])
+  const changed = (values: Draft) => values.service_level !== original.service_level
+    || fields.some(({ key }) => values[key] !== original[key])
+  const dirty = changed(draft)
+  const activeFields = fields.filter(({ key }) => key !== 'safety_stock' || !draft.service_level)
   const protectionWeeks = Number(draft.lead_time_weeks) + Number(draft.review_interval_weeks)
   const validWeeks = integerInRange(draft.lead_time_weeks, 1, 25)
     && integerInRange(draft.review_interval_weeks, 1, 25)
@@ -57,13 +61,13 @@ export default function PolicyForm({ productId, policy, onSave, onDirtyChange }:
     setDraft(next)
     setSaved(false)
     setError('')
-    onDirtyChange(fields.some((field) => next[field.key] !== original[field.key]))
+    onDirtyChange(changed(next))
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (saving || (policy && !dirty)) return
-    const invalidField = fields.find(({ key, min, ...field }) => !integerInRange(
+    const invalidField = activeFields.find(({ key, min, ...field }) => !integerInRange(
       draft[key], min, 'max' in field ? field.max : undefined,
     ))
     if (invalidField) {
@@ -84,7 +88,8 @@ export default function PolicyForm({ productId, policy, onSave, onDirtyChange }:
       const result = await decisionApi.savePolicy(productId, {
         lead_time_weeks: Number(draft.lead_time_weeks),
         review_interval_weeks: Number(draft.review_interval_weeks),
-        safety_stock: Number(draft.safety_stock),
+        safety_stock: integerInRange(draft.safety_stock, 0) ? Number(draft.safety_stock) : (policy?.safety_stock ?? 0),
+        service_level: draft.service_level ? Number(draft.service_level) as ServiceLevel : null,
         minimum_order_quantity: Number(draft.minimum_order_quantity),
         pack_size: Number(draft.pack_size),
       })
@@ -108,7 +113,15 @@ export default function PolicyForm({ productId, policy, onSave, onDirtyChange }:
   return (
     <Stack component='form' onSubmit={save} spacing={1.5}>
       <Grid container spacing={1.5}>
-        {fields.map(({ key, label, unit }) => (
+        <Grid size={{ xs: 12, sm: 6 }}>
+          <TextField select label='Safety stock method' size='small' fullWidth disabled={saving}
+            value={draft.service_level} onChange={(event) => change('service_level', event.target.value)}
+            slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}>
+            <MenuItem value=''>Fixed units</MenuItem>
+            {[90, 95, 99].map((level) => <MenuItem key={level} value={String(level)}>{level}% service level</MenuItem>)}
+          </TextField>
+        </Grid>
+        {activeFields.map(({ key, label, unit }) => (
           <Grid key={key} size={{ xs: 12, sm: 6 }}>
             <TextField
               label={label}
@@ -126,6 +139,10 @@ export default function PolicyForm({ productId, policy, onSave, onDirtyChange }:
           </Grid>
         ))}
       </Grid>
+
+      {draft.service_level && <Typography variant='body2' color='text.secondary'>
+        Estimates the stock buffer from the selected forecast’s weekly test RMSE and the protection period.
+      </Typography>}
 
       <Paper elevation={0} sx={{ p: 2, borderRadius: 2, bgcolor: '#fafafa' }}>
         <Typography variant='body2' color='text.secondary'>Protection period</Typography>

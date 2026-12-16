@@ -7,6 +7,7 @@ from models.forecast_accuracy import ForecastAccuracy
 from models.forecast_prediction import ForecastPrediction
 from models.forecast_run import ForecastRun
 from models.replenishment import ReplenishmentPolicy
+from services.safety_stock import safety_stock_estimate
 
 
 SUPPORTED_FORECAST_VERSIONS = frozenset({"baseline-v2", "forecast-v3"})
@@ -75,6 +76,8 @@ def forecast_eligibility_issue(
         return str(error)
     if len(predictions) < policy.lead_time_weeks + policy.review_interval_weeks:
         return "Forecast does not cover lead time plus review interval. Generate a new forecast."
+    if safety_stock_estimate(policy, accuracy.rmse) is None:
+        return "Service-level safety stock requires weekly test RMSE. Load an evaluated forecast with RMSE or use fixed safety stock."
     return None
 
 

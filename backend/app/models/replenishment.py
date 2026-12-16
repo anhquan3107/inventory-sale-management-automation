@@ -13,6 +13,7 @@ class ReplenishmentPolicy(Base):
     lead_time_weeks: Mapped[int] = mapped_column()
     review_interval_weeks: Mapped[int] = mapped_column()
     safety_stock: Mapped[int] = mapped_column()
+    service_level: Mapped[int | None] = mapped_column(nullable=True)
     minimum_order_quantity: Mapped[int] = mapped_column()
     pack_size: Mapped[int] = mapped_column()
     version: Mapped[int] = mapped_column(default=1)
@@ -21,6 +22,7 @@ class ReplenishmentPolicy(Base):
         CheckConstraint("lead_time_weeks >= 1 AND review_interval_weeks >= 1", name="ck_policy_weeks"),
         CheckConstraint("safety_stock >= 0 AND minimum_order_quantity >= 0 AND pack_size >= 1",
                         name="ck_policy_quantities"),
+        CheckConstraint("service_level IN (90, 95, 99)", name="ck_policy_service_level"),
     )
 
 

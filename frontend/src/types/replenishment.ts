@@ -1,7 +1,10 @@
+export type ServiceLevel = 90 | 95 | 99
+
 export interface PolicyValues {
   lead_time_weeks: number
   review_interval_weeks: number
   safety_stock: number
+  service_level?: ServiceLevel | null
   minimum_order_quantity: number
   pack_size: number
 }
@@ -40,10 +43,15 @@ interface ForecastPrediction {
   predicted_quantity: string
 }
 
+export type SafetyStockEstimate =
+  | { mode: 'fixed'; units: number }
+  | { mode: 'service_level'; units: number; service_level: ServiceLevel; weekly_rmse: string; z_score: string }
+
 export interface WeeklyForecast extends ForecastRun {
   product_ids: number[]
   accuracy: ForecastAccuracy | null
   predictions: ForecastPrediction[]
+  safety_stock: SafetyStockEstimate | null
   eligibility: {
     reason: string | null
     live_reason: string | null
@@ -157,6 +165,7 @@ export interface Recommendation {
   snapshot: {
     request: RecommendationRequest
     policy: ReplenishmentPolicy
+    safety_stock?: SafetyStockEstimate
     on_hand: number
     stock_basis?: string
     decision_date: string

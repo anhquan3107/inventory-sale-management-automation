@@ -105,7 +105,7 @@ function Planning({
 
   function savePolicy(saved: ReplenishmentPolicy) {
     onSavePolicy(saved)
-    if (protectionWeeks !== saved.lead_time_weeks + saved.review_interval_weeks) {
+    if (policy?.version !== saved.version) {
       setSelection((current) => current.revision === revision
         ? { ...current, revision: current.revision + 1, policyDirty: false, forecast: null }
         : current)

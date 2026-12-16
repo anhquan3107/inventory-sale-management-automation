@@ -283,7 +283,8 @@ class DecisionMathTests(unittest.TestCase):
 class MigrationTests(unittest.TestCase):
     def migrations(self):
         modules = []
-        for filename in ("77d12eabc901_forecast_evidence.py", "88d12eabc902_replenishment.py"):
+        for filename in ("77d12eabc901_forecast_evidence.py", "88d12eabc902_replenishment.py",
+                         "6b3d412a0c19_policy_service_level.py"):
             spec = importlib.util.spec_from_file_location(filename[:-3], APP / "migrations" / "versions" / filename)
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
@@ -304,8 +305,18 @@ class MigrationTests(unittest.TestCase):
         with engine.begin() as connection:
             connection.execute(text("INSERT INTO forecast_runs (id, run_id) VALUES (1, 'legacy')"))
             with Operations.context(MigrationContext.configure(connection)):
-                for module in modules:
+                for module in modules[:-1]:
                     module.upgrade()
+                connection.execute(text("INSERT INTO products (id) VALUES (1)"))
+                connection.execute(text(
+                    "INSERT INTO replenishment_policies "
+                    "(product_id, lead_time_weeks, review_interval_weeks, safety_stock, minimum_order_quantity, pack_size, version) "
+                    "VALUES (1, 2, 1, 20, 0, 1, 1)"
+                ))
+                modules[-1].upgrade()
+                self.assertEqual(connection.execute(text(
+                    "SELECT safety_stock, service_level FROM replenishment_policies"
+                )).one(), (20, None))
                 self.assertEqual(connection.execute(text("SELECT run_id, as_of_date, settings FROM forecast_runs")).one(),
                                  ("legacy", None, None))
                 expected = {"forecast_coverage", "forecast_backtest_points", "replenishment_policies",

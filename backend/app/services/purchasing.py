@@ -10,6 +10,7 @@ from models.purchasing import GoodsReceipt, PurchaseOrder
 from models.replenishment import InventoryRecommendation, RecommendationDecision, ReplenishmentPolicy
 from services.incoming_supply import incoming_orders
 from services.m5_stock import M5_STOCK_DATE, is_m5_stock_product, saved_m5_stock
+from services.replenishment import policy_dict
 
 
 def is_m5_purchase(db: Session, recommendation: InventoryRecommendation) -> bool:
@@ -49,7 +50,7 @@ def source_issue(db: Session, recommendation: InventoryRecommendation, decision:
     stock = db.scalar(select(Inventory).where(Inventory.product_id == recommendation.product_id))
     if product is None or not product.is_active:
         return "Product is no longer active"
-    if policy is None or {c.name: getattr(policy, c.name) for c in policy.__table__.columns} != snapshot.get("policy"):
+    if policy is None or policy_dict(policy) != snapshot.get("policy"):
         return "Policy changed; prepare and review a new recommendation"
     if stock is None:
         return "Initialize inventory before creating a purchase order"

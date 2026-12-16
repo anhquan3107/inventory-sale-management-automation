@@ -185,6 +185,12 @@ export default function ForecastForm({
               {weekLabel(forecast.predictions.length)} · {modelLabel(forecast.accuracy.selected_model)}
               {forecast.accuracy.mae != null && ` · MAE ${formatQuantity(forecast.accuracy.mae)} units`}
             </Typography>
+            {forecast.safety_stock?.mode === 'service_level' && (
+              <Typography variant='body2'>
+                {formatQuantity(forecast.safety_stock.units)} safety stock units at {forecast.safety_stock.service_level}%
+                service level · Weekly test RMSE {formatQuantity(forecast.safety_stock.weekly_rmse)} units
+              </Typography>
+            )}
           </Alert>
         )}
       </Stack>
