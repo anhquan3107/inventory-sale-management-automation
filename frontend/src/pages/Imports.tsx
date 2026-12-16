@@ -1,3 +1,4 @@
+import SortableHeader from '../components/SortableHeader'
 import { useEffect, useState } from 'react'
 import {
   Alert, Button, Chip, Paper, Stack, Table, TableBody, TableCell, TableContainer,
@@ -8,7 +9,9 @@ import { ImportUpload } from '../components/imports/ImportUpload'
 import { ImportReview } from '../components/imports/ImportReview'
 import { importPanel } from '../components/imports/importPanel'
 import { useAuth } from '../hooks/use-auth'
-import type { ImportBatch, ImportCommitRequest, ImportPage } from '../types/imports'
+import type { ImportBatch, ImportCommitRequest, ImportHistorySort, ImportPage } from '../types/imports'
+
+import { nextSort, type TableSort } from '../utils/table-sort'
 
 const historyPageSize = 15
 
@@ -26,12 +29,13 @@ function ImportsWorkspace() {
   const [history, setHistory] = useState<ImportPage<ImportBatch> | null>(null)
   const [historyError, setHistoryError] = useState('')
   const [offset, setOffset] = useState(0)
+  const [sort, setSort] = useState<TableSort<ImportHistorySort>>()
   const [refresh, setRefresh] = useState(0)
   const [retries, setRetries] = useState<Record<string, ImportCommitRequest | null>>({})
 
   useEffect(() => {
     const controller = new AbortController()
-    importsApi.list(offset, historyPageSize, controller.signal).then((page) => {
+    importsApi.list(offset, historyPageSize, controller.signal, sort).then((page) => {
       if (controller.signal.aborted) return
       setHistory(page)
       setHistoryError('')
@@ -39,7 +43,7 @@ function ImportsWorkspace() {
       if (!controller.signal.aborted) setHistoryError(importError(err).message)
     })
     return () => controller.abort()
-  }, [offset, refresh])
+  }, [offset, refresh, sort])
 
   function showResult(result: ImportBatch) {
     setBatch(result)
@@ -52,6 +56,14 @@ function ImportsWorkspace() {
     setHistory(null)
     setHistoryError('')
     setOffset(next)
+  }
+
+  const sortHeaders = {
+    sort,
+    onSort: (column: ImportHistorySort) => {
+      setSort((current) => nextSort(current, column))
+      changeHistoryPage(0)
+    },
   }
 
   async function openBatch(id: string) {
@@ -93,8 +105,8 @@ function ImportsWorkspace() {
             <TableContainer sx={{ maxWidth: '100%' }} tabIndex={0} aria-label='Scrollable import history'>
               <Table size='small' aria-label='Import history'>
                 <TableHead><TableRow>
-                  <TableCell>Uploaded</TableCell><TableCell>File</TableCell><TableCell>Source</TableCell>
-                  <TableCell>Status</TableCell><TableCell>Rows</TableCell><TableCell>Details</TableCell>
+                  <SortableHeader {...sortHeaders} column='uploaded'>Uploaded</SortableHeader><SortableHeader {...sortHeaders} column='file'>File</SortableHeader><SortableHeader {...sortHeaders} column='source'>Source</SortableHeader>
+                  <SortableHeader {...sortHeaders} column='status'>Status</SortableHeader><SortableHeader {...sortHeaders} column='rows'>Rows</SortableHeader><TableCell>Details</TableCell>
                 </TableRow></TableHead>
                 <TableBody>
                   {history.items.map((entry) => (

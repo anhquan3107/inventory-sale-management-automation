@@ -1,3 +1,5 @@
+import SortableHeader from '../components/SortableHeader'
+import { useTableSort } from '../hooks/use-table-sort'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
@@ -26,6 +28,12 @@ function OrderDetail({ order, onClose, onUpdate }: { order: PurchaseOrder; onClo
   const [error, setError] = useState('')
   const retry = useRef<{ signature: string; key: string } | null>(null)
   const outstanding = order.status === 'ordered' || order.status === 'partially_received'
+
+  const deliveries = useTableSort(order.receipts, {
+    date: (receipt) => receipt.received_on,
+    reference: (receipt) => receipt.reference,
+    quantity: (receipt) => receipt.quantity,
+  })
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -68,8 +76,8 @@ function OrderDetail({ order, onClose, onUpdate }: { order: PurchaseOrder; onClo
       {order.receipts.length > 0 && <Box>
         <Typography variant='subtitle1' component='h3'>Delivery history</Typography>
         <TableContainer><Table size='small' aria-label='Delivery history'><TableHead><TableRow>
-          <TableCell>Received on</TableCell><TableCell>Delivery reference</TableCell><TableCell align='right'>Units added to stock</TableCell>
-        </TableRow></TableHead><TableBody>{order.receipts.map((receipt) => <TableRow key={receipt.id}>
+          <SortableHeader {...deliveries.headers} column='date'>Received on</SortableHeader><SortableHeader {...deliveries.headers} column='reference'>Delivery reference</SortableHeader><SortableHeader {...deliveries.headers} column='quantity' align='right'>Units added to stock</SortableHeader>
+        </TableRow></TableHead><TableBody>{deliveries.rows.map((receipt) => <TableRow key={receipt.id}>
           <TableCell>{formatDay(receipt.received_on)}</TableCell><TableCell sx={{ overflowWrap: 'anywhere' }}>{receipt.reference}</TableCell>
           <TableCell align='right'>{formatQuantity(receipt.quantity)}</TableCell>
         </TableRow>)}</TableBody></Table></TableContainer>
@@ -151,7 +159,7 @@ function Workspace() {
     finally { setBusy(false) }
   }
 
-  return <Box sx={{ maxWidth: 1440, mx: 'auto' }}>
+  return <Box>
     <Stack direction='row' justifyContent='space-between' alignItems='center' sx={{ mb: 2 }}>
       <Typography component='h1' variant='h5'>Purchasing</Typography>
       <Tooltip title='Refresh purchasing'><IconButton aria-label='Refresh purchasing' onClick={() => setRevision((value) => value + 1)}><Refresh /></IconButton></Tooltip>

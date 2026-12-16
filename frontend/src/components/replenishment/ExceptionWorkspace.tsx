@@ -1,3 +1,4 @@
+import SortableHeader from '../../components/SortableHeader'
 import { useEffect, useState, type FormEvent } from 'react'
 import {
   Alert, Box, Button, Chip, CircularProgress, Grid, MenuItem, Paper, Stack, Table, TableBody, TableCell,
@@ -6,10 +7,12 @@ import {
 import { decisionApi } from '../../api/decision'
 import { apiErrorMessage } from '../../api/errors'
 import type {
-  ExceptionClassification, ExceptionQuery, ExceptionScope, InventoryExceptionPage,
+  ExceptionClassification, ExceptionQuery, ExceptionSort, ExceptionScope, InventoryExceptionPage,
   Recommendation, RecommendationMode, ReviewStatus,
 } from '../../types/replenishment'
 import { formatDay, formatQuantity } from '../../utils/format'
+
+import { nextSort } from '../../utils/table-sort'
 
 const classificationLabels: Record<ExceptionClassification, string> = {
   shortage_within_lead_time: 'Shortage within lead time',
@@ -57,6 +60,12 @@ export default function ExceptionWorkspace({ initialScope, refreshKey, onOpen }:
   const [detailError, setDetailError] = useState('')
   const ready = result?.query === query && result.refreshKey === refreshKey
   const page = ready ? result.page : undefined
+  const sortHeaders = {
+    sort: query?.sort_by && query.sort_direction ? { sort_by: query.sort_by, sort_direction: query.sort_direction } : undefined,
+    onSort: (column: ExceptionSort) => {
+      if (query) setQuery({ ...query, ...nextSort(sortHeaders.sort, column), offset: 0 })
+    },
+  }
 
   useEffect(() => {
     if (!query) return
@@ -76,7 +85,7 @@ export default function ExceptionWorkspace({ initialScope, refreshKey, onOpen }:
     if (!scope.run_id.trim()) return
     setDetailError('')
     setQuery({ ...scope, run_id: scope.run_id.trim(), classification: classification || undefined,
-      review_status: reviewStatus || undefined, limit: pageSize, offset: 0 })
+      review_status: reviewStatus || undefined, ...sortHeaders.sort, limit: pageSize, offset: 0 })
   }
 
   async function openDetail(id: number) {
@@ -203,11 +212,11 @@ export default function ExceptionWorkspace({ initialScope, refreshKey, onOpen }:
                   <Table size='small' sx={{ minWidth: 830 }}>
                     <TableHead>
                       <TableRow>
-                        <TableCell scope='col'>Product</TableCell>
-                        <TableCell scope='col'>Classification and reasons</TableCell>
-                        <TableCell scope='col'>First shortage</TableCell>
-                        <TableCell scope='col' align='right'>Suggested units</TableCell>
-                        <TableCell scope='col'>Review status</TableCell>
+                        <SortableHeader {...sortHeaders} column='product'>Product</SortableHeader>
+                        <SortableHeader {...sortHeaders} column='classification'>Classification and reasons</SortableHeader>
+                        <SortableHeader {...sortHeaders} column='shortage'>First shortage</SortableHeader>
+                        <SortableHeader {...sortHeaders} column='quantity' align='right'>Suggested units</SortableHeader>
+                        <SortableHeader {...sortHeaders} column='status'>Review status</SortableHeader>
                         <TableCell scope='col' align='right'>Details</TableCell>
                       </TableRow>
                     </TableHead>

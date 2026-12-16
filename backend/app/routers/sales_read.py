@@ -38,12 +38,15 @@ def list_sales_page_api(
     sales_channel: str | None = Query(default=None),
     product_id: int | None = Query(default=None, gt=0),
     sort: Literal["added", "date"] = Query(default="added"),
+    sort_by: Literal["id", "date", "channel", "amount"] | None = None,
+    sort_direction: Literal["asc", "desc"] = "asc",
     limit: int = Query(default=25, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
     return list_sales_page(db, date_from=date_from, date_to=date_to, sales_channel=sales_channel,
-                           product_id=product_id, sort=sort, limit=limit, offset=offset)
+                           product_id=product_id, sort=sort, limit=limit, offset=offset,
+                           sort_by=sort_by, sort_direction=sort_direction)
 
 
 @router.get(

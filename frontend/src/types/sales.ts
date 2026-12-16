@@ -1,3 +1,5 @@
+import type { TableSort } from '../utils/table-sort'
+
 export interface CreateSaleItemRequest {
   product_id: number
   quantity: number
@@ -41,14 +43,13 @@ export interface SalesPage {
   total: number
 }
 
-export type SalesSort = 'added' | 'date'
+export type SalesSort = 'id' | 'date' | 'channel' | 'amount'
 
-export interface ListSalesParams {
+export interface ListSalesParams extends Partial<TableSort<SalesSort>> {
   date_from?: string
   date_to?: string
   sales_channel?: string
   product_id?: number
-  sort?: SalesSort
   limit?: number
   offset?: number
 }

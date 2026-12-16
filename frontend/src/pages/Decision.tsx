@@ -1,9 +1,10 @@
+import SortableHeader from '../components/SortableHeader'
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   Alert, Box, Button, Chip, CircularProgress, IconButton, InputAdornment, MenuItem,
   Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination,
-  TableRow, TableSortLabel, TextField, Tooltip, Typography,
+  TableRow, TextField, Tooltip, Typography,
 } from '@mui/material'
 import Refresh from '@mui/icons-material/Refresh'
 import Search from '@mui/icons-material/Search'
@@ -11,9 +12,11 @@ import Inventory2Outlined from '@mui/icons-material/Inventory2Outlined'
 import { decisionApi } from '../api/decision'
 import { apiErrorMessage } from '../api/errors'
 import { useAuth } from '../hooks/use-auth'
-import type { InboxRecommendation, ReviewStatus } from '../types/replenishment'
+import type { InboxRecommendation, InboxSort, ReviewStatus } from '../types/replenishment'
 import RecommendationDetail from '../components/replenishment/RecommendationDetail'
 import { formatDay, formatQuantity } from '../utils/format'
+
+import { nextSort, type TableSort } from '../utils/table-sort'
 
 const statuses: { value: ReviewStatus | ''; label: string }[] = [
   { value: 'pending', label: 'Awaiting decision' }, { value: '', label: 'All decisions' },
@@ -42,13 +45,13 @@ function Inbox() {
   const [search, setSearch] = useState('')
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(0)
-  const [productSort, setProductSort] = useState<'asc' | 'desc'>()
+  const [sort, setSort] = useState<TableSort<InboxSort>>()
   const [revision, setRevision] = useState(0)
   const [result, setResult] = useState<{ key: string; items: InboxRecommendation[]; total: number; error?: string }>()
   const [detail, setDetail] = useState<InboxRecommendation | null>(null)
   const [opening, setOpening] = useState<number | null>(null)
   const [openError, setOpenError] = useState('')
-  const key = JSON.stringify([runId, status, query, page, revision, productSort])
+  const key = JSON.stringify([runId, status, query, page, revision, sort])
   const ready = result?.key === key
   const batches = new Map<number, InboxRecommendation[]>()
   for (const item of result?.items ?? []) {
@@ -59,18 +62,21 @@ function Inbox() {
 
   useEffect(() => {
     const controller = new AbortController()
-    decisionApi.inbox({ run_id: runId, sort_product: productSort, status: status || undefined, search: query, limit: 20, offset: page * 20 }, controller.signal)
+    decisionApi.inbox({ run_id: runId, ...sort, status: status || undefined, search: query, limit: 20, offset: page * 20 }, controller.signal)
       .then((data) => { if (!controller.signal.aborted) setResult({ key, ...data }) })
       .catch((error) => {
         if (!controller.signal.aborted) setResult({ key, items: [], total: 0,
           error: apiErrorMessage(error, 'Recommendations could not be loaded.') })
       })
     return () => controller.abort()
-  }, [key, runId, status, query, page, productSort])
+  }, [key, runId, status, query, page, sort])
 
-  function toggleProductSort() {
-    setProductSort((current) => current === 'asc' ? 'desc' : 'asc')
-    setPage(0)
+  const sortHeaders = {
+    sort,
+    onSort: (column: InboxSort) => {
+      setSort((current) => nextSort(current, column))
+      setPage(0)
+    },
   }
 
   async function open(item: InboxRecommendation) {
@@ -85,7 +91,7 @@ function Inbox() {
   }
 
   return (
-    <Box sx={{ maxWidth: 1440, mx: 'auto' }}>
+    <Box>
       <Stack direction='row' alignItems='center' justifyContent='space-between' spacing={2} sx={{ mb: 3 }}>
         <Box><Typography variant='h5' component='h1'>Inventory decisions</Typography>
           <Typography variant='body2' color='text.secondary' sx={{ mt: 0.5 }}>Recommendations by forecast run and review date</Typography></Box>
@@ -104,8 +110,8 @@ function Inbox() {
             </InputAdornment> } }} />
         </Box>
       </Stack>
-      <Button size='small' onClick={toggleProductSort} sx={{ display: { xs: 'inline-flex', md: 'none' }, mt: 2 }}>
-        Sort by product {productSort === 'asc' ? 'Z–A' : 'A–Z'}
+      <Button size='small' onClick={() => sortHeaders.onSort('product')} sx={{ display: { xs: 'inline-flex', md: 'none' }, mt: 2 }}>
+        Sort by product {sort?.sort_by === 'product' && sort.sort_direction === 'asc' ? 'Z–A' : 'A–Z'}
       </Button>
       {runId && <Chip sx={{ mt: 2 }} label={`Forecast run ${runId.slice(0, 8)}`}
         onDelete={() => { setParams({}); setPage(0) }} />}
@@ -162,14 +168,10 @@ function Inbox() {
                     <Table size='small' sx={{ minWidth: 760 }} aria-label='Manager decision inbox'>
                       <TableHead>
                         <TableRow>
-                          <TableCell scope='col' sortDirection={productSort ?? false}>
-                            <TableSortLabel active={!!productSort} direction={productSort ?? 'asc'} onClick={toggleProductSort}>
-                              Product
-                            </TableSortLabel>
-                          </TableCell>
-                          <TableCell scope='col'>Priority</TableCell>
-                          <TableCell scope='col' align='right'>Suggested order</TableCell>
-                          <TableCell scope='col'>Status</TableCell>
+                          <SortableHeader {...sortHeaders} column='product'>Product</SortableHeader>
+                          <SortableHeader {...sortHeaders} column='priority'>Priority</SortableHeader>
+                          <SortableHeader {...sortHeaders} column='quantity' align='right'>Suggested order</SortableHeader>
+                          <SortableHeader {...sortHeaders} column='status'>Status</SortableHeader>
                           <TableCell scope='col' />
                         </TableRow>
                       </TableHead>

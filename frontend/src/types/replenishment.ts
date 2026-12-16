@@ -1,3 +1,5 @@
+import type { TableSort } from '../utils/table-sort'
+
 export type ServiceLevel = 90 | 95 | 99
 
 export interface PolicyValues {
@@ -118,7 +120,11 @@ export interface ExceptionScope {
   mode: RecommendationMode
 }
 
-export interface ExceptionQuery extends ExceptionScope {
+export type ExceptionSort = 'product' | 'classification' | 'shortage' | 'quantity' | 'status'
+export type RecommendationSort = 'product' | 'sku' | 'date' | 'quantity' | 'status'
+export type InboxSort = 'product' | 'priority' | 'quantity' | 'status'
+
+export interface ExceptionQuery extends ExceptionScope, Partial<TableSort<ExceptionSort>> {
   classification?: ExceptionClassification
   review_status?: ReviewStatus
   limit: number

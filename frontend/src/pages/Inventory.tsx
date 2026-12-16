@@ -1,674 +1,207 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
-  Alert,
-  Box,
-  Button,
-  Chip,
-  CircularProgress,
-  Grid,
-  MenuItem,
-  Paper,
-  Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TextField,
-  Typography,
+  Alert, Box, Button, CircularProgress, IconButton, InputAdornment, Paper, Stack, Tab, Tabs,
+  Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow,
+  TextField, Tooltip, Typography,
 } from '@mui/material'
+import Add from '@mui/icons-material/Add'
+import Close from '@mui/icons-material/Close'
+import EditOutlined from '@mui/icons-material/EditOutlined'
+import History from '@mui/icons-material/History'
+import Refresh from '@mui/icons-material/Refresh'
+import Search from '@mui/icons-material/Search'
+import { apiErrorMessage } from '../api/errors'
 import { inventoryApi } from '../api/inventory'
-import { inventoryLogApi } from '../api/inventory-log'
 import { productsApi } from '../api/products'
-import type {
-  InventoryLogResponse,
-  InventoryLogType,
-  InventoryResponse,
-} from '../types/inventory'
+import MovementLog from '../components/inventory/MovementLog'
+import StockDialog from '../components/inventory/StockDialog'
+import SortableHeader from '../components/SortableHeader'
+import { useTableSort } from '../hooks/use-table-sort'
+import type { InventoryResponse } from '../types/inventory'
 import type { ProductResponse } from '../types/product'
+import { formatQuantity } from '../utils/format'
 
-const LOG_TYPE_OPTIONS: InventoryLogType[] = [
-  'INIT',
-  'SALE',
-  'RESTOCK',
-  'ADJUSTMENT',
-  'RETURN',
-  'M5_REPLAY',
-]
-
-const logTypeLabel = (type: InventoryLogType) =>
-  type === 'M5_REPLAY' ? 'M5 simulated sale' : type
-
-const toErrorMessage = (error: unknown): string => {
-  if (typeof error === 'object' && error !== null && 'response' in error) {
-    const response = (error as { response?: { data?: { detail?: string } } })
-      .response
-    if (response?.data?.detail) {
-      return response.data.detail
-    }
-  }
-
-  if (error instanceof Error) {
-    return error.message
-  }
-
-  return 'Something went wrong. Please try again.'
+interface StockResult {
+  revision: number
+  products: ProductResponse[]
+  balances: InventoryResponse[]
+  error?: string
 }
 
-const Inventory = () => {
-  const [products, setProducts] = useState<ProductResponse[]>([])
-  const [inventoryItems, setInventoryItems] = useState<InventoryResponse[]>([])
-  const [inventoryLogs, setInventoryLogs] = useState<InventoryLogResponse[]>([])
-
-  const [loadingInventory, setLoadingInventory] = useState(false)
-  const [loadingLogs, setLoadingLogs] = useState(false)
-  const [submittingInit, setSubmittingInit] = useState(false)
-  const [submittingAdjust, setSubmittingAdjust] = useState(false)
-  const [lookingUp, setLookingUp] = useState(false)
-
-  const [errorMessage, setErrorMessage] = useState('')
-  const [successMessage, setSuccessMessage] = useState('')
-
-  const [initProductId, setInitProductId] = useState('')
-  const [initQuantity, setInitQuantity] = useState('')
-
-  const [adjustProductId, setAdjustProductId] = useState('')
-  const [adjustQuantity, setAdjustQuantity] = useState('')
-
-  const [lookupProductId, setLookupProductId] = useState('')
-  const [lookupResult, setLookupResult] = useState<InventoryResponse | null>(
-    null,
+export default function Inventory() {
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab') === 'log' ? 'log' : 'stock'
+  const requestedProduct = Number(params.get('product'))
+  const movementProduct = Number.isSafeInteger(requestedProduct) && requestedProduct > 0 ? requestedProduct : undefined
+  const [revision, setRevision] = useState(0)
+  const [result, setResult] = useState<StockResult>()
+  const [search, setSearch] = useState('')
+  const [page, setPage] = useState(0)
+  const [perPage, setPerPage] = useState(10)
+  const [dialog, setDialog] = useState<'opening' | InventoryResponse>()
+  const [notice, setNotice] = useState('')
+  const ready = result?.revision === revision
+  const products = result?.products ?? []
+  const balances = ready ? result.balances : []
+  const productsById = new Map(products.map((product) => [product.id, product]))
+  const findName = (id: number) => productsById.get(id)?.name ?? `Product #${id}`
+  const query = search.trim().toLowerCase()
+  const matches = balances.filter(({ product_id }) =>
+    [findName(product_id), productsById.get(product_id)?.sku, String(product_id)]
+      .some((value) => value?.toLowerCase().includes(query)),
   )
-
-  const [logProductFilter, setLogProductFilter] = useState('')
-  const [logTypeFilter, setLogTypeFilter] = useState('')
-  const [logLimit, setLogLimit] = useState('100')
-
-  const productNameById = useMemo(() => {
-    const map = new Map<number, string>()
-    products.forEach((product) => {
-      map.set(product.id, product.name)
-    })
-    return map
-  }, [products])
-
-  const productById = useMemo(() => {
-    const map = new Map<number, ProductResponse>()
-    products.forEach((product) => {
-      map.set(product.id, product)
-    })
-    return map
-  }, [products])
-
-  const loadInventory = async (): Promise<void> => {
-    setLoadingInventory(true)
-    try {
-      const data = await inventoryApi.list()
-      setInventoryItems(data)
-    } finally {
-      setLoadingInventory(false)
-    }
-  }
-
-  const loadLogs = async (): Promise<void> => {
-    setLoadingLogs(true)
-
-    try {
-      const limitValue = Number(logLimit)
-      const params = {
-        product_id: logProductFilter ? Number(logProductFilter) : undefined,
-        log_type: logTypeFilter
-          ? (logTypeFilter as InventoryLogType)
-          : undefined,
-        limit:
-          Number.isNaN(limitValue) || limitValue <= 0
-            ? 100
-            : Math.min(limitValue, 500),
-      }
-
-      const data = await inventoryLogApi.list(params)
-      setInventoryLogs(data)
-    } finally {
-      setLoadingLogs(false)
-    }
-  }
+  const table = useTableSort(matches, {
+    product: (item) => findName(item.product_id),
+    sku: (item) => productsById.get(item.product_id)?.sku,
+    quantity: (item) => item.quantity_on_hand,
+  }, {
+    initialSort: { sort_by: 'product', sort_direction: 'asc' },
+    onChange: () => setPage(0),
+  })
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(table.rows.length / perPage) - 1))
 
   useEffect(() => {
-    const initialize = async () => {
-      setErrorMessage('')
-
-      try {
-        const [productsData, inventoryData, logData] = await Promise.all([
-          productsApi.list(),
-          inventoryApi.list(),
-          inventoryLogApi.list({ limit: 100 }),
-        ])
-
-        setProducts(productsData)
-        setInventoryItems(inventoryData)
-        setInventoryLogs(logData)
-      } catch (error) {
-        setErrorMessage(toErrorMessage(error))
-      }
-    }
-
-    void initialize()
-  }, [])
-
-  const handleInitInventory = async (): Promise<void> => {
-    const productId = Number(initProductId)
-    const quantity = Number(initQuantity)
-
-    if (!initProductId || Number.isNaN(productId)) {
-      setErrorMessage('Please select a product for initialization.')
-      return
-    }
-
-    if (Number.isNaN(quantity) || quantity < 0) {
-      setErrorMessage(
-        'Initial quantity must be a number greater than or equal to 0.',
-      )
-      return
-    }
-
-    setErrorMessage('')
-    setSuccessMessage('')
-    setSubmittingInit(true)
-
-    try {
-      await inventoryApi.init({
-        product_id: productId,
-        quantity,
+    let active = true
+    Promise.all([productsApi.list(), inventoryApi.list()])
+      .then(([products, balances]) => { if (active) setResult({ revision, products, balances }) })
+      .catch((reason) => {
+        if (active) setResult({ revision, products: [], balances: [], error: apiErrorMessage(reason, 'Could not load stock balances.') })
       })
-      setSuccessMessage('Inventory initialized successfully.')
-      setInitQuantity('')
-      await Promise.all([loadInventory(), loadLogs()])
-    } catch (error) {
-      setErrorMessage(toErrorMessage(error))
-    } finally {
-      setSubmittingInit(false)
-    }
+    return () => { active = false }
+  }, [revision])
+
+  function openLog(productId?: number) {
+    setParams(productId === undefined ? { tab: 'log' } : { tab: 'log', product: String(productId) })
   }
 
-  const handleAdjustInventory = async (): Promise<void> => {
-    const productId = Number(adjustProductId)
-    const changeQuantity = Number(adjustQuantity)
-
-    if (!adjustProductId || Number.isNaN(productId)) {
-      setErrorMessage('Please select a product for adjustment.')
-      return
+  function saveBalance(updated: InventoryResponse) {
+    setResult((current) => {
+      if (!current) return current
+      const balances = current.balances.filter((item) => item.product_id !== updated.product_id)
+      return { ...current, balances: [...balances, updated] }
+    })
+    setNotice(`${findName(updated.product_id)} now has ${formatQuantity(updated.quantity_on_hand)} units on hand.`)
+    if (dialog === 'opening') {
+      setSearch('')
+      setPage(0)
     }
-
-    if (Number.isNaN(changeQuantity) || changeQuantity === 0) {
-      setErrorMessage('Adjustment quantity must be a non-zero number.')
-      return
-    }
-
-    setErrorMessage('')
-    setSuccessMessage('')
-    setSubmittingAdjust(true)
-
-    try {
-      await inventoryApi.adjust({
-        product_id: productId,
-        change_quantity: changeQuantity,
-      })
-      setSuccessMessage('Inventory adjusted successfully.')
-      setAdjustQuantity('')
-      await Promise.all([loadInventory(), loadLogs()])
-    } catch (error) {
-      setErrorMessage(toErrorMessage(error))
-    } finally {
-      setSubmittingAdjust(false)
-    }
+    setDialog(undefined)
   }
 
-  const handleLookupInventory = async (): Promise<void> => {
-    const productId = Number(lookupProductId)
-
-    if (!lookupProductId || Number.isNaN(productId)) {
-      setErrorMessage('Please select a product to check inventory detail.')
-      return
-    }
-
-    setErrorMessage('')
-    setSuccessMessage('')
-    setLookingUp(true)
-
-    try {
-      const data = await inventoryApi.getByProduct(productId)
-      setLookupResult(data)
-    } catch (error) {
-      setLookupResult(null)
-      setErrorMessage(toErrorMessage(error))
-    } finally {
-      setLookingUp(false)
-    }
-  }
-
-  const handleApplyLogFilters = async (): Promise<void> => {
-    setErrorMessage('')
-    setSuccessMessage('')
-
-    try {
-      await loadLogs()
-    } catch (error) {
-      setErrorMessage(toErrorMessage(error))
-    }
-  }
+  const balanceIds = dialog === 'opening' ? new Set(balances.map((item) => item.product_id)) : undefined
+  const selectedBalance = typeof dialog === 'object' ? dialog : undefined
 
   return (
     <Box>
-      <Paper
-        elevation={0}
-        sx={{
-          p: 3,
-          mb: 3,
-          borderRadius: 3,
-          background: 'linear-gradient(180deg, #ffffff 0%, #fbfbfb 100%)',
-        }}
-      >
-        <Stack
-          direction='row'
-          justifyContent='space-between'
-          alignItems='center'
-        >
-          <Box>
-            <Typography variant='h5' sx={{ mb: 0.5 }}>
-              Inventory
-            </Typography>
-            <Typography variant='body2' sx={{ color: '#666666' }}>
-              Initialize, adjust, and monitor stock movement in real time.
-            </Typography>
-          </Box>
-
-          <Stack direction='row' spacing={1}>
-            <Chip label={`Items: ${inventoryItems.length}`} size='small' />
-            <Chip label={`Logs: ${inventoryLogs.length}`} size='small' />
-          </Stack>
-        </Stack>
-      </Paper>
-
-      <Stack spacing={2} sx={{ mb: 3 }}>
-        {errorMessage && <Alert severity='error'>{errorMessage}</Alert>}
-        {successMessage && <Alert severity='success'>{successMessage}</Alert>}
+      <Stack direction='row' spacing={1} justifyContent='space-between' alignItems='center' sx={{ minHeight: 40, mb: 2 }}>
+        <Typography component='h1' variant='h5'>Inventory</Typography>
+        {tab === 'stock' && (
+          <Button variant='contained' startIcon={<Add />} disabled={!ready || Boolean(result.error)} onClick={() => setDialog('opening')}>
+            Set opening stock
+          </Button>
+        )}
       </Stack>
-
-      <Grid container spacing={3}>
-        <Grid size={{ xs: 12, lg: 8 }}>
-          <Paper elevation={0} sx={{ p: 3, borderRadius: 3 }}>
-            <Typography variant='h6' sx={{ fontWeight: 700, mb: 2 }}>
-              Inventory Actions
-            </Typography>
-
-            <Grid container spacing={2}>
-              <Grid size={{ xs: 12, md: 6 }}>
-                <Typography variant='body2' sx={{ fontWeight: 600, mb: 1 }}>
-                  Initialize Inventory
-                </Typography>
-
-                <Stack spacing={1.5}>
-                  <TextField
-                    select
-                    label='Product'
-                    value={initProductId}
-                    onChange={(event) => setInitProductId(event.target.value)}
-                    fullWidth
-                    size='small'
-                  >
-                    {products.map((product) => (
-                      <MenuItem key={product.id} value={String(product.id)}>
-                        {product.name}
-                      </MenuItem>
-                    ))}
-                  </TextField>
-
-                  <TextField
-                    label='Initial Quantity'
-                    type='number'
-                    value={initQuantity}
-                    onChange={(event) => setInitQuantity(event.target.value)}
-                    fullWidth
-                    size='small'
-                  />
-
-                  <Button
-                    variant='contained'
-                    disabled={submittingInit}
-                    onClick={() => void handleInitInventory()}
-                  >
-                    {submittingInit ? 'Submitting...' : 'Initialize'}
-                  </Button>
-                </Stack>
-              </Grid>
-
-              <Grid size={{ xs: 12, md: 6 }}>
-                <Typography variant='body2' sx={{ fontWeight: 600, mb: 1 }}>
-                  Adjust Inventory (+/-)
-                </Typography>
-
-                <Stack spacing={1.5}>
-                  <TextField
-                    select
-                    label='Product'
-                    value={adjustProductId}
-                    onChange={(event) => setAdjustProductId(event.target.value)}
-                    fullWidth
-                    size='small'
-                  >
-                    {products.map((product) => (
-                      <MenuItem key={product.id} value={String(product.id)}>
-                        {product.name}
-                      </MenuItem>
-                    ))}
-                  </TextField>
-
-                  <TextField
-                    label='Change Quantity'
-                    type='number'
-                    value={adjustQuantity}
-                    onChange={(event) => setAdjustQuantity(event.target.value)}
-                    fullWidth
-                    size='small'
-                    helperText='Use positive for increase, negative for decrease.'
-                  />
-
-                  <Button
-                    variant='contained'
-                    disabled={submittingAdjust}
-                    onClick={() => void handleAdjustInventory()}
-                  >
-                    {submittingAdjust ? 'Submitting...' : 'Adjust'}
-                  </Button>
-                </Stack>
-              </Grid>
-            </Grid>
-          </Paper>
-        </Grid>
-
-        <Grid size={{ xs: 12, lg: 4 }}>
-          <Paper elevation={0} sx={{ p: 3, borderRadius: 3 }}>
-            <Typography variant='h6' sx={{ fontWeight: 700, mb: 2 }}>
-              Inventory Lookup
-            </Typography>
-
-            <Stack spacing={1.5}>
-              <TextField
-                select
-                label='Product'
-                value={lookupProductId}
-                onChange={(event) => setLookupProductId(event.target.value)}
-                fullWidth
-                size='small'
-              >
-                {products.map((product) => (
-                  <MenuItem key={product.id} value={String(product.id)}>
-                    {product.name}
-                  </MenuItem>
-                ))}
-              </TextField>
-
-              <Button
-                variant='outlined'
-                onClick={() => void handleLookupInventory()}
-                disabled={lookingUp}
-              >
-                {lookingUp ? 'Checking...' : 'Check Inventory'}
-              </Button>
-
-              {lookupResult && (
-                <Paper
-                  elevation={0}
-                  sx={{ p: 2, borderRadius: 2, backgroundColor: '#fafafa' }}
-                >
-                  <Typography variant='body2' sx={{ color: '#666666' }}>
-                    Product
-                  </Typography>
-                  <Typography variant='body1' sx={{ fontWeight: 600, mb: 1 }}>
-                    {productNameById.get(lookupResult.product_id) ??
-                      `Product #${lookupResult.product_id}`}
-                  </Typography>
-                  <Typography variant='body2' sx={{ color: '#666666' }}>
-                    Quantity on hand
-                  </Typography>
-                  <Typography variant='h6' sx={{ fontWeight: 700 }}>
-                    {lookupResult.quantity_on_hand}
-                  </Typography>
-                </Paper>
-              )}
-            </Stack>
-          </Paper>
-        </Grid>
-
-        <Grid size={{ xs: 12 }}>
-          <Paper elevation={0} sx={{ p: 3, borderRadius: 3 }}>
-            <Stack
-              direction='row'
-              justifyContent='space-between'
-              alignItems='center'
-              sx={{ mb: 2 }}
-            >
-              <Typography variant='h6' sx={{ fontWeight: 700 }}>
-                Current Inventory
-              </Typography>
-              <Button variant='outlined' onClick={() => void loadInventory()}>
-                Refresh
-              </Button>
-            </Stack>
-
-            {loadingInventory ? (
-              <Stack direction='row' justifyContent='center' sx={{ py: 4 }}>
-                <CircularProgress size={24} />
-              </Stack>
-            ) : (
-              <TableContainer>
-                <Table size='small'>
-                  <TableHead>
-                    <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>Product</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>SKU</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }} align='right'>
-                        Quantity on Hand
-                      </TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {inventoryItems.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={3} sx={{ color: '#888888' }}>
-                          No inventory data found.
+      {notice && <Alert severity='success' sx={{ mb: 2 }} onClose={() => setNotice('')}>{notice}</Alert>}
+      <Paper sx={{ borderRadius: 2.5, overflow: 'hidden' }}>
+        <Tabs
+          value={tab} aria-label='Inventory views' onChange={(_, value) => value === 'log' ? openLog() : setParams({})}
+          sx={{ px: { xs: 0.5, sm: 1.5 }, borderBottom: 1, borderColor: 'divider' }}
+        >
+          <Tab label='Stock' value='stock' id='inventory-stock-tab' aria-controls='inventory-stock-panel' />
+          <Tab label='Inventory log' value='log' id='inventory-log-tab' aria-controls='inventory-log-panel' />
+        </Tabs>
+        <Box role='tabpanel' id='inventory-stock-panel' aria-labelledby='inventory-stock-tab' hidden={tab !== 'stock'}>
+          <Stack direction='row' alignItems='center' justifyContent='space-between' spacing={1} sx={{ p: { xs: 1.5, sm: 2 } }}>
+            <TextField
+              size='small' label='Search stock' placeholder='Product name or SKU' value={search}
+              onChange={(event) => { setSearch(event.target.value); setPage(0) }}
+              sx={{ width: { xs: '100%', sm: 340 } }}
+              slotProps={{ input: {
+                startAdornment: <InputAdornment position='start'><Search fontSize='small' /></InputAdornment>,
+                endAdornment: search && <InputAdornment position='end'>
+                  <IconButton size='small' aria-label='Clear stock search' onClick={() => { setSearch(''); setPage(0) }}><Close fontSize='small' /></IconButton>
+                </InputAdornment>,
+              } }}
+            />
+            <Tooltip title='Refresh stock'>
+              <IconButton aria-label='Refresh stock' onClick={() => setRevision((value) => value + 1)}><Refresh /></IconButton>
+            </Tooltip>
+          </Stack>
+          {ready && result.error && <Alert severity='error' sx={{ mx: 2, mb: 2 }}
+            action={<Button onClick={() => setRevision((value) => value + 1)}>Retry</Button>}>{result.error}</Alert>}
+          <TableContainer>
+            <Table size='small' aria-label='Current stock' aria-busy={!ready} sx={{
+              '& .MuiTableCell-root': { px: { xs: 1, sm: 2 } },
+              '& .MuiTableRow-hover > .MuiTableCell-root': { py: { xs: 0.875, sm: 1 } },
+            }}>
+              <TableHead><TableRow>
+                <SortableHeader {...table.headers} column='product'>Product</SortableHeader>
+                <SortableHeader {...table.headers} column='sku'>SKU</SortableHeader>
+                <SortableHeader {...table.headers} column='quantity' align='right'>On hand</SortableHeader>
+                <TableCell scope='col' align='right'>Actions</TableCell>
+              </TableRow></TableHead>
+              <TableBody>
+                {!ready ? (
+                  <TableRow><TableCell colSpan={4} align='center' sx={{ py: 4 }}><CircularProgress size={24} aria-label='Loading stock balances' /></TableCell></TableRow>
+                ) : table.rows.length ? (
+                  table.rows.slice(currentPage * perPage, (currentPage + 1) * perPage).map((item) => {
+                    const name = findName(item.product_id)
+                    return (
+                      <TableRow key={item.product_id} hover>
+                        <TableCell component='th' scope='row' sx={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{name}</TableCell>
+                        <TableCell sx={{ color: 'text.secondary', overflowWrap: 'anywhere' }}>{productsById.get(item.product_id)?.sku ?? '—'}</TableCell>
+                        <TableCell align='right' sx={{ fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                          {formatQuantity(item.quantity_on_hand)}
+                        </TableCell>
+                        <TableCell align='right'>
+                          <Stack direction='row' justifyContent='flex-end'>
+                            <Tooltip title='Adjust stock'>
+                              <IconButton size='small' aria-label={`Adjust stock for ${name}`} onClick={() => setDialog(item)}>
+                                <EditOutlined fontSize='small' />
+                              </IconButton>
+                            </Tooltip>
+                            <Tooltip title='View inventory log'>
+                              <IconButton size='small' aria-label={`View inventory log for ${name}`} onClick={() => openLog(item.product_id)}>
+                                <History fontSize='small' />
+                              </IconButton>
+                            </Tooltip>
+                          </Stack>
                         </TableCell>
                       </TableRow>
-                    ) : (
-                      inventoryItems.map((item) => {
-                        const product = productById.get(item.product_id)
-
-                        return (
-                          <TableRow key={item.product_id} hover>
-                            <TableCell>
-                              {product?.name ?? `Product #${item.product_id}`}
-                            </TableCell>
-                            <TableCell>{product?.sku ?? '-'}</TableCell>
-                            <TableCell align='right'>
-                              {item.quantity_on_hand}
-                            </TableCell>
-                          </TableRow>
-                        )
-                      })
-                    )}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            )}
-          </Paper>
-        </Grid>
-
-        <Grid size={{ xs: 12 }}>
-          <Paper elevation={0} sx={{ p: 3, borderRadius: 3 }}>
-            <Typography variant='h6' sx={{ fontWeight: 700, mb: 2 }}>
-              Inventory Logs
-            </Typography>
-
-            <Grid container spacing={1.5} sx={{ mb: 2 }}>
-              <Grid size={{ xs: 12, md: 4 }}>
-                <TextField
-                  select
-                  fullWidth
-                  size='small'
-                  label='Filter by Product'
-                  value={logProductFilter}
-                  onChange={(event) => setLogProductFilter(event.target.value)}
-                >
-                  <MenuItem value=''>All products</MenuItem>
-                  {products.map((product) => (
-                    <MenuItem key={product.id} value={String(product.id)}>
-                      {product.name}
-                    </MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
-
-              <Grid size={{ xs: 12, md: 3 }}>
-                <TextField
-                  select
-                  fullWidth
-                  size='small'
-                  label='Filter by Log Type'
-                  value={logTypeFilter}
-                  onChange={(event) => setLogTypeFilter(event.target.value)}
-                >
-                  <MenuItem value=''>All types</MenuItem>
-                  {LOG_TYPE_OPTIONS.map((type) => (
-                    <MenuItem key={type} value={type}>
-                      {logTypeLabel(type)}
-                    </MenuItem>
-                  ))}
-                </TextField>
-              </Grid>
-
-              <Grid size={{ xs: 12, md: 2 }}>
-                <TextField
-                  fullWidth
-                  size='small'
-                  type='number'
-                  label='Limit'
-                  value={logLimit}
-                  onChange={(event) => setLogLimit(event.target.value)}
-                />
-              </Grid>
-
-              <Grid size={{ xs: 12, md: 3 }}>
-                <Stack direction='row' spacing={1}>
-                  <Button
-                    variant='contained'
-                    fullWidth
-                    onClick={() => void handleApplyLogFilters()}
-                  >
-                    Apply
-                  </Button>
-                  <Button
-                    variant='outlined'
-                    fullWidth
-                    onClick={() => {
-                      setLogProductFilter('')
-                      setLogTypeFilter('')
-                      setLogLimit('100')
-                    }}
-                  >
-                    Reset
-                  </Button>
-                </Stack>
-              </Grid>
-            </Grid>
-
-            {loadingLogs ? (
-              <Stack direction='row' justifyContent='center' sx={{ py: 4 }}>
-                <CircularProgress size={24} />
-              </Stack>
-            ) : (
-              <TableContainer>
-                <Table size='small'>
-                  <TableHead>
-                    <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>Date</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Product</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Type</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }} align='right'>
-                        Change
-                      </TableCell>
-                      <TableCell sx={{ fontWeight: 700 }} align='right'>
-                        Before
-                      </TableCell>
-                      <TableCell sx={{ fontWeight: 700 }} align='right'>
-                        After
-                      </TableCell>
-                      <TableCell sx={{ fontWeight: 700 }} align='right'>
-                        Ref ID
-                      </TableCell>
-                    </TableRow>
-                  </TableHead>
-                  <TableBody>
-                    {inventoryLogs.length === 0 ? (
-                      <TableRow>
-                        <TableCell colSpan={7} sx={{ color: '#888888' }}>
-                          No inventory logs found.
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      inventoryLogs.map((log) => (
-                        <TableRow key={log.id} hover>
-                          <TableCell>
-                            {new Date(log.log_date).toLocaleString()}
-                          </TableCell>
-                          <TableCell>
-                            {productNameById.get(log.product_id) ??
-                              `Product #${log.product_id}`}
-                          </TableCell>
-                          <TableCell>
-                            <Chip
-                              label={logTypeLabel(log.log_type)}
-                              size='small'
-                              sx={{
-                                fontWeight: 600,
-                                backgroundColor: '#f5f5f5',
-                                color: '#000000',
-                              }}
-                            />
-                          </TableCell>
-                          <TableCell
-                            align='right'
-                            sx={{
-                              color:
-                                log.change_quantity > 0 ? '#2e7d32' : '#c62828',
-                              fontWeight: 600,
-                            }}
-                          >
-                            {log.change_quantity > 0
-                              ? `+${log.change_quantity}`
-                              : log.change_quantity}
-                          </TableCell>
-                          <TableCell align='right'>
-                            {log.quantity_before}
-                          </TableCell>
-                          <TableCell align='right'>
-                            {log.quantity_after}
-                          </TableCell>
-                          <TableCell align='right'>
-                            {log.reference_id ?? '-'}
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </TableContainer>
-            )}
-          </Paper>
-        </Grid>
-      </Grid>
+                    )
+                  })
+                ) : !result.error && (
+                  <TableRow><TableCell colSpan={4} align='center' sx={{ py: 4, color: 'text.secondary' }}>
+                    {search.trim() ? 'No stock balances match your search.' : 'No stock balances yet. Set opening stock to get started.'}
+                  </TableCell></TableRow>
+                )}
+              </TableBody>
+            </Table>
+          </TableContainer>
+          <TablePagination
+            component='div' count={table.rows.length} page={currentPage} rowsPerPage={perPage}
+            rowsPerPageOptions={[10, 25, 50]} labelRowsPerPage='Rows'
+            onPageChange={(_, nextPage) => setPage(nextPage)}
+            onRowsPerPageChange={(event) => { setPerPage(Number(event.target.value)); setPage(0) }}
+            sx={{ '& .MuiTablePagination-toolbar': { px: { xs: 1, sm: 2 } } }}
+          />
+        </Box>
+        <Box role='tabpanel' id='inventory-log-panel' aria-labelledby='inventory-log-tab' hidden={tab !== 'log'}>
+          {tab === 'log' && <MovementLog
+            products={products} productId={movementProduct} onProductChange={openLog}
+          />}
+        </Box>
+      </Paper>
+      {dialog && (
+        <StockDialog
+          balance={selectedBalance}
+          productName={selectedBalance && findName(selectedBalance.product_id)}
+          availableProducts={balanceIds ? products.filter((product) => !balanceIds.has(product.id)) : []}
+          onClose={() => setDialog(undefined)}
+          onSaved={saveBalance}
+        />
+      )}
     </Box>
   )
 }
-
-export default Inventory

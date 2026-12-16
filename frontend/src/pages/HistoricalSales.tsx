@@ -1,3 +1,4 @@
+import SortableHeader from '../components/SortableHeader'
 import { useEffect, useState } from 'react'
 import {
   Alert, Box, Button, Chip, CircularProgress, IconButton, MenuItem, Stack,
@@ -6,13 +7,15 @@ import {
 } from '@mui/material'
 import { FilterAltOutlined, Refresh, RestartAlt } from '@mui/icons-material'
 import { historicalSalesApi } from '../api/historical-sales'
-import type { HistoricalProduct, HistoricalSalesPage, HistoryQuery, SalesGranularity } from '../api/historical-sales'
+import type { HistoricalProduct, HistoricalSalesPage, HistoryQuery, HistorySort, SalesGranularity } from '../api/historical-sales'
+
+import { nextSort } from '../utils/table-sort'
 
 const number = (value: number) => value.toLocaleString()
 const displayDate = (value: string | null) => value
   ? new Date(`${value}T00:00:00Z`).toLocaleDateString(undefined, { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' }) : '-'
 const initialFilters = { product: '', from: '', to: '' }
-const initialQuery: HistoryQuery = { granularity: 'daily', limit: 25, offset: 0 }
+const initialQuery: HistoryQuery = { granularity: 'daily', limit: 25, offset: 0, sort_by: 'period', sort_direction: 'desc' }
 const errorText = (error: unknown) => {
   const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
   return typeof detail === 'string' ? detail : 'Could not load historical sales. Please try again.'
@@ -51,6 +54,10 @@ export default function HistoricalSales() {
     setError('')
     setQuery(next)
   }
+  const sortHeaders = {
+    sort: query.sort_by && query.sort_direction ? { sort_by: query.sort_by, sort_direction: query.sort_direction } : undefined,
+    onSort: (column: HistorySort) => changeQuery({ ...query, ...nextSort(sortHeaders.sort, column), offset: 0 }),
+  }
   const apply = () => {
     if (filters.from && filters.to && filters.from > filters.to) {
       setError('Start date must be on or before end date.')
@@ -66,7 +73,7 @@ export default function HistoricalSales() {
     ['Daily observations', summary?.daily_records], ['Calendar days', summary?.calendar_days],
   ] as const
 
-  return <Box sx={{ maxWidth: 1500, mx: 'auto' }}>
+  return <Box>
     <Stack direction='row' justifyContent='space-between' alignItems='center' sx={{ mb: 2 }}>
       <Box sx={{ minWidth: 0 }}>
         <Typography variant='h6' component='h2' sx={{ fontWeight: 700 }}>M5 sales trends</Typography>
@@ -119,8 +126,8 @@ export default function HistoricalSales() {
 
     <TableContainer sx={{ backgroundColor: 'white', borderTop: '1px solid #dce1e5' }}>
       <Table size='small' aria-label='Historical sales' sx={{ minWidth: { xs: 0, sm: 680 }, tableLayout: { xs: 'fixed', sm: 'auto' } }}>
-        <TableHead><TableRow><TableCell sx={{ width: { xs: 100, sm: 'auto' } }}>Period</TableCell><TableCell>Product</TableCell>
-          <TableCell align='right' sx={{ width: { xs: 70, sm: 'auto' } }}>Units sold</TableCell><TableCell align='right' sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Observed days</TableCell><TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Coverage</TableCell>
+        <TableHead><TableRow><SortableHeader {...sortHeaders} column='period' sx={{ width: { xs: 100, sm: 'auto' } }}>Period</SortableHeader><SortableHeader {...sortHeaders} column='product'>Product</SortableHeader>
+          <SortableHeader {...sortHeaders} column='quantity' align='right' sx={{ width: { xs: 70, sm: 'auto' } }}>Units sold</SortableHeader><SortableHeader {...sortHeaders} column='observed_days' align='right' sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Observed days</SortableHeader><SortableHeader {...sortHeaders} column='coverage' sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Coverage</SortableHeader>
         </TableRow></TableHead>
         <TableBody>
           {loading ? <TableRow><TableCell colSpan={5} align='center' sx={{ height: 180 }}><CircularProgress size={26} aria-label='Loading historical sales' /></TableCell></TableRow>

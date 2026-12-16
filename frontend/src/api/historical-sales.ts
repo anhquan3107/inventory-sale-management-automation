@@ -1,4 +1,5 @@
 import axios from './axios'
+import type { TableSort } from '../utils/table-sort'
 
 export type SalesGranularity = 'daily' | 'weekly' | 'monthly'
 export interface HistoricalProduct {
@@ -12,7 +13,9 @@ export interface HistoricalProduct {
   observed_through: string
   daily_records: number
 }
-export interface HistoryQuery {
+export type HistorySort = 'period' | 'product' | 'quantity' | 'observed_days' | 'coverage'
+
+export interface HistoryQuery extends Partial<TableSort<HistorySort>> {
   product_id?: number
   date_from?: string
   date_to?: string

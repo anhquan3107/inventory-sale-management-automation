@@ -22,6 +22,7 @@ import {
 } from '@mui/material'
 import { styled } from '@mui/material/styles'
 import { useAuth } from '../hooks/use-auth'
+import { pagePadding } from '../layouts/page-spacing'
 
 const Card = styled(MuiCard)(({ theme }) => ({
   display: 'flex',
@@ -35,9 +36,8 @@ const Card = styled(MuiCard)(({ theme }) => ({
     'hsla(220, 30%, 5%, 0.05) 0px 5px 15px 0px, hsla(220, 25%, 10%, 0.05) 0px 15px 35px -5px',
 }))
 
-const SignInContainer = styled(Stack)(({ theme }) => ({
+const SignInContainer = styled(Stack)({
   minHeight: '100vh',
-  padding: theme.spacing(2),
   justifyContent: 'center',
   alignItems: 'center',
   position: 'relative',
@@ -49,7 +49,7 @@ const SignInContainer = styled(Stack)(({ theme }) => ({
     background:
       'radial-gradient(ellipse at center, hsl(210, 100%, 97%), hsl(0, 0%, 100%))',
   },
-}))
+})
 
 const Login = () => {
   const { login } = useAuth()
@@ -115,7 +115,7 @@ const Login = () => {
   return (
     <>
       <CssBaseline />
-      <SignInContainer direction='column'>
+      <SignInContainer direction='column' sx={{ p: pagePadding }}>
         <Card variant='outlined'>
           <Typography variant='h4'>Sign in</Typography>
 

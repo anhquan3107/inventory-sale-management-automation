@@ -6,7 +6,7 @@ import { useAuth } from '../hooks/use-auth'
 export default function BusinessAssumptions() {
   const { user } = useAuth()
   return (
-    <Stack spacing={2.5} sx={{ maxWidth: 960, mx: 'auto' }}>
+    <Stack spacing={2.5}>
       <Box>
         <Typography variant='h5' component='h1' fontWeight={700}>Business assumptions</Typography>
         <Typography color='text.secondary'>CA_1 store · 20 selected M5 products</Typography>

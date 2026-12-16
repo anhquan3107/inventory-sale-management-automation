@@ -1,10 +1,11 @@
 import json
 import os
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from sqlalchemy import select
+from sqlalchemy import Numeric, and_, cast, func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -14,6 +15,7 @@ from schemas.sales_import import ImportCommitRequest, ImportPreview, ImportPrevi
 from services.import_validation import FIELDS, MAX_BYTES, MAX_HEADER
 from services.sales_import import ImportCommitError, commit_preview, stage_preview, visible_imports
 from utils.security.bearer import require_admin
+from utils.table_sort import sort_column
 
 
 router = APIRouter(prefix="/imports", tags=["Historical Sales Imports"])
@@ -85,12 +87,23 @@ async def preview(
 def history(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    sort_by: Literal["uploaded", "file", "source", "status", "rows"] | None = None,
+    sort_direction: Literal["asc", "desc"] = "asc",
     current_user: dict = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
-    items = db.scalars(select(ImportBatch).where(
-        visible_imports(datetime.now(timezone.utc)),
-    ).order_by(ImportBatch.created_at.desc(), ImportBatch.id.desc()).offset(offset).limit(limit + 1)).all()
+    query = select(ImportBatch).where(visible_imports(datetime.now(timezone.utc)))
+    if sort_by:
+        columns = {
+            "uploaded": ImportBatch.created_at,
+            "file": func.lower(func.coalesce(ImportBatch.file_name, "CSV upload")),
+            "source": func.lower(ImportBatch.source_system),
+            "status": ImportBatch.status,
+            "rows": ImportBatch.report["row_count"].as_integer(),
+        }
+        query = query.order_by(sort_column(columns[sort_by], sort_direction))
+    items = db.scalars(query.order_by(ImportBatch.created_at.desc(), ImportBatch.id.desc())
+                       .offset(offset).limit(limit + 1)).all()
     return {"items": items[:limit], "next_offset": offset + limit if len(items) > limit else None}
 
 
@@ -126,13 +139,32 @@ def rows(
     batch_id: UUID,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    sort_by: Literal["row", "invoice", "sku", "quantity", "price", "date", "channel", "issues", "order"] | None = None,
+    sort_direction: Literal["asc", "desc"] = "asc",
     current_user: dict = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     batch = _visible_batch(db, batch_id)
-    items = db.scalars(select(ImportRow).where(
-        ImportRow.batch_id == str(batch_id),
-    ).order_by(ImportRow.row_number).offset(offset).limit(limit + 1)).all()
+    query = select(ImportRow).where(ImportRow.batch_id == str(batch_id))
+    line = ImportRow.normalized
+    if sort_by == "order" and batch.status == "committed":
+        query = query.outerjoin(ImportInvoice, and_(
+            ImportInvoice.source_system == batch.source_system,
+            ImportInvoice.invoice_no == line["invoice_no"].as_string(),
+        )).order_by(sort_column(ImportInvoice.sales_order_id, sort_direction))
+    elif sort_by and sort_by != "order":
+        columns = {
+            "row": ImportRow.row_number,
+            "invoice": func.lower(line["invoice_no"].as_string()),
+            "sku": func.lower(line["sku"].as_string()),
+            "quantity": line["quantity"].as_integer(),
+            "price": cast(line["unit_price"].as_string(), Numeric(12, 2)),
+            "date": line["order_date"].as_string(),
+            "channel": func.lower(line["sales_channel"].as_string()),
+            "issues": func.json_array_length(ImportRow.issues),
+        }
+        query = query.order_by(sort_column(columns[sort_by], sort_direction))
+    items = db.scalars(query.order_by(ImportRow.row_number).offset(offset).limit(limit + 1)).all()
     page = items[:limit]
     invoices = {row.normalized["invoice_no"] for row in page if row.normalized}
     order_ids = {}

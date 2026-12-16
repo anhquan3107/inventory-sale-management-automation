@@ -2,13 +2,14 @@
 from calendar import monthrange
 from datetime import date, timedelta
 
-from sqlalchemy import Date, cast, func, select
+from sqlalchemy import Date, Integer, cast, extract, func, select, text
 from sqlalchemy.orm import Session
 
 from models.forecast_evidence import ForecastCoverage
 from models.product import Product
 from models.sales_item import SalesItem
 from models.sales_order import M5_ORDER_PREFIX, SalesOrder
+from utils.table_sort import sort_column
 
 
 def historical_products(db: Session) -> list[dict]:
@@ -44,7 +45,8 @@ def observations(db):
 
 
 def historical_sales(db: Session, product_id: int | None, date_from: date | None,
-                     date_to: date | None, granularity: str, limit: int, offset: int) -> dict:
+                     date_to: date | None, granularity: str, limit: int, offset: int,
+                     sort_by: str | None = None, sort_direction: str = "asc") -> dict:
     if date_from and date_to and date_from > date_to:
         raise ValueError("date_from must be on or before date_to")
     if product_id is not None and not db.scalar(select(ForecastCoverage.product_id).where(
@@ -76,7 +78,26 @@ def historical_sales(db: Session, product_id: int | None, date_from: date | None
         func.max(source.c.day).label("observed_through"))\
         .group_by(source.c.product_id, source.c.product_name, source.c.product_sku, bucket).subquery()
     total = db.scalar(select(func.count()).select_from(grouped))
-    rows = db.execute(select(grouped).order_by(grouped.c.period_start.desc(), grouped.c.product_id)
+    query = select(grouped)
+    if sort_by == "coverage":
+        if granularity == "monthly":
+            if db.get_bind().dialect.name == "sqlite":
+                month_end = func.date(grouped.c.period_start, "+1 month", "-1 day")
+                days = cast(func.strftime("%d", month_end), Integer)
+            else:
+                days = extract("day", grouped.c.period_start + text("INTERVAL '1 month - 1 day'"))
+        else:
+            days = 7 if granularity == "weekly" else 1
+        query = query.order_by(sort_column(grouped.c.observed_days < days, sort_direction))
+    elif sort_by:
+        columns = {
+            "period": grouped.c.period_start,
+            "product": func.lower(grouped.c.product_name),
+            "quantity": grouped.c.quantity,
+            "observed_days": grouped.c.observed_days,
+        }
+        query = query.order_by(sort_column(columns[sort_by], sort_direction))
+    rows = db.execute(query.order_by(grouped.c.period_start.desc(), grouped.c.product_id)
                       .limit(limit).offset(offset)).mappings()
     items = []
     for row in rows:

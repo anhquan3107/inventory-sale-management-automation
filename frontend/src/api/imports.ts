@@ -1,19 +1,21 @@
 import { isAxiosError } from 'axios'
 import axiosInstance from './axios'
 import { API_PATHS } from './paths'
-import type { ImportBatch, ImportCommitRequest, ImportPage, ImportRow } from '../types/imports'
+import type { ImportBatch, ImportCommitRequest, ImportHistorySort, ImportPage, ImportRow, ImportRowSort } from '../types/imports'
+
+import type { TableSort } from '../utils/table-sort'
 
 const paths = API_PATHS.IMPORTS
 
 export const importsApi = {
   sources: async (signal: AbortSignal) =>
     (await axiosInstance.get<{ sources: string[] }>(paths.SOURCES, { signal })).data.sources,
-  list: async (offset: number, limit: number, signal: AbortSignal) =>
-    (await axiosInstance.get<ImportPage<ImportBatch>>(paths.LIST, { params: { offset, limit }, signal })).data,
+  list: async (offset: number, limit: number, signal: AbortSignal, sort?: TableSort<ImportHistorySort>) =>
+    (await axiosInstance.get<ImportPage<ImportBatch>>(paths.LIST, { params: { offset, limit, ...sort }, signal })).data,
   detail: async (id: string) =>
     (await axiosInstance.get<ImportBatch>(paths.BY_ID(id))).data,
-  rows: async (id: string, offset: number, limit: number, signal: AbortSignal) =>
-    (await axiosInstance.get<ImportPage<ImportRow>>(paths.ROWS(id), { params: { offset, limit }, signal })).data,
+  rows: async (id: string, offset: number, limit: number, signal: AbortSignal, sort?: TableSort<ImportRowSort>) =>
+    (await axiosInstance.get<ImportPage<ImportRow>>(paths.ROWS(id), { params: { offset, limit, ...sort }, signal })).data,
   preview: async (file: File, source: string, mapping: Record<string, string>) => {
     const headers: Record<string, string> = {
       'Content-Type': 'text/csv',

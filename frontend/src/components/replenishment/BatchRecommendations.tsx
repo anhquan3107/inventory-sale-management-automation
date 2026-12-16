@@ -1,3 +1,5 @@
+import SortableHeader from '../../components/SortableHeader'
+import { useTableSort } from '../../hooks/use-table-sort'
 import { useEffect, useState } from 'react'
 import {
   Alert, Button, Paper, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography,
@@ -28,6 +30,16 @@ export default function BatchRecommendations({ forecast, products, coverage, pol
   const singleProduct = productIds.length === 1
   const saved = productIds.filter((id) => results[id] && 'recommendation' in results[id]).length
   const isStockDate = forecast.as_of_date === m5StockDate
+
+  const stockTable = useTableSort(productIds.map((id) => ({
+    id,
+    name: products.find((item) => item.id === id)?.name ?? `Product #${id}`,
+    hasSavedBalance: isStockDate && hasM5StockCoverage(coverage.find((item) => item.product_id === id)),
+    stock: stocks[id],
+  })), {
+    product: (row) => row.name,
+    stock: (row) => row.hasSavedBalance ? row.stock : undefined,
+  })
 
   useEffect(() => {
     if (!isStockDate) return
@@ -106,23 +118,19 @@ export default function BatchRecommendations({ forecast, products, coverage, pol
           <Table size='small' aria-label='On-hand stock by product'>
             <TableHead>
               <TableRow>
-                <TableCell scope='col'>Product</TableCell>
-                <TableCell scope='col' align='right'>On hand (units)</TableCell>
+                <SortableHeader {...stockTable.headers} column='product'>Product</SortableHeader>
+                <SortableHeader {...stockTable.headers} column='stock' align='right'>On hand (units)</SortableHeader>
               </TableRow>
             </TableHead>
             <TableBody>
-              {productIds.map((id) => {
-                const stock = stocks[id]
-                const hasSavedBalance = isStockDate && hasM5StockCoverage(coverage.find((item) => item.product_id === id))
-                return (
-                  <TableRow key={id}>
-                    <TableCell component='th' scope='row'>{products.find((item) => item.id === id)?.name ?? `Product #${id}`}</TableCell>
-                    <TableCell align='right' sx={{ whiteSpace: 'nowrap' }}>
-                      {!hasSavedBalance ? '—' : stock === undefined ? 'Loading…' : stock === null ? 'Unavailable' : formatQuantity(stock)}
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
+              {stockTable.rows.map(({ id, name, stock, hasSavedBalance }) => (
+                <TableRow key={id}>
+                  <TableCell component='th' scope='row'>{name}</TableCell>
+                  <TableCell align='right' sx={{ whiteSpace: 'nowrap' }}>
+                    {!hasSavedBalance ? '—' : stock === undefined ? 'Loading…' : stock === null ? 'Unavailable' : formatQuantity(stock)}
+                  </TableCell>
+                </TableRow>
+              ))}
             </TableBody>
           </Table>
         </TableContainer>

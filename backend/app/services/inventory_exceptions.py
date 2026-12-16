@@ -46,6 +46,8 @@ def list_exceptions(
     offset: int,
     classification: ExceptionClassification | None,
     review_status: ReviewStatus | None,
+    sort_by: str | None = None,
+    sort_direction: str = "asc",
 ) -> InventoryExceptionPage:
     accuracy = {row.product_id: row for row in db.scalars(select(ForecastAccuracy).where(
         ForecastAccuracy.run_ref_id == run.id, ForecastAccuracy.granularity == "weekly"))}
@@ -82,6 +84,18 @@ def list_exceptions(
     matching = [item for item in items if (classification is None or item.classification == classification)
                 and (review_status is None or item.review_status == review_status)]
     matching.sort(key=lambda item: (PRIORITY[item.classification], item.first_shortage_step or 0, item.product_id))
+    if sort_by:
+        values = {
+            "product": lambda item: item.product_name.casefold(),
+            "classification": lambda item: PRIORITY[item.classification],
+            "shortage": lambda item: item.first_shortage_period_start,
+            "quantity": lambda item: item.suggested_quantity,
+            "status": lambda item: item.review_status,
+        }
+        value = values[sort_by]
+        present = [item for item in matching if value(item) is not None]
+        missing = [item for item in matching if value(item) is None]
+        matching = sorted(present, key=value, reverse=sort_direction == "desc") + missing
     return InventoryExceptionPage(run_id=run.run_id, as_of_date=run.as_of_date, mode=mode,
                                   rules_version=DIAGNOSTICS_RULES_VERSION, total=len(matching), scope_total=len(items),
                                   missing_recommendations=sum(item.recommendation_id is None for item in items),
