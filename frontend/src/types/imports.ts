@@ -88,3 +88,6 @@ export interface ImportPage<T> {
   items: T[]
   next_offset: number | null
 }
+
+export type ImportHistorySort = 'uploaded' | 'file' | 'source' | 'status' | 'rows'
+export type ImportRowSort = 'row' | 'invoice' | 'sku' | 'quantity' | 'price' | 'date' | 'channel' | 'issues' | 'order'

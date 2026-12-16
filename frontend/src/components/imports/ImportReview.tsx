@@ -6,10 +6,18 @@ import {
 } from '@mui/material'
 import { Link } from 'react-router-dom'
 import { importError, importsApi } from '../../api/imports'
-import type { CoverageConfirmation, ImportBatch, ImportCommitRequest, ImportIssue, ImportLine, ImportPage, ImportRow } from '../../types/imports'
+import type { CoverageConfirmation, ImportBatch, ImportCommitRequest, ImportIssue, ImportLine, ImportPage, ImportRow, ImportRowSort } from '../../types/imports'
 import { ImportCoverage } from './ImportCoverage'
 import type { CoverageDraft } from './ImportCoverage'
 import { importPanel } from './importPanel'
+
+import SortableHeader from '../SortableHeader'
+import { nextSort, type TableSort } from '../../utils/table-sort'
+
+const rowColumns = {
+  row: 'Row', invoice: 'Invoice', sku: 'SKU', quantity: 'Quantity', price: 'Unit price',
+  date: 'Order time (UTC)', channel: 'Channel', issues: 'Issues',
+} satisfies Partial<Record<ImportRowSort, string>>
 
 const pageSize = 25
 const repreviewCodes = ['stale_preview', 'stale_products', 'invoice_conflict', 'batch_not_found']
@@ -27,6 +35,7 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
   onCommitted: (batch: ImportBatch) => void
 }) {
   const [offset, setOffset] = useState(0)
+  const [sort, setSort] = useState<TableSort<ImportRowSort>>()
   const [rows, setRows] = useState<ImportPage<ImportRow> | null>(null)
   const [rowError, setRowError] = useState('')
   const [rowRefresh, setRowRefresh] = useState(0)
@@ -37,7 +46,7 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
 
   useEffect(() => {
     const controller = new AbortController()
-    importsApi.rows(batch.id, offset, pageSize, controller.signal).then((page) => {
+    importsApi.rows(batch.id, offset, pageSize, controller.signal, sort).then((page) => {
       if (controller.signal.aborted) return
       setRows(page)
       setRowError('')
@@ -45,12 +54,20 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
       if (!controller.signal.aborted) setRowError(importError(err).message)
     })
     return () => controller.abort()
-  }, [batch.id, batch.status, offset, rowRefresh])
+  }, [batch.id, batch.status, offset, rowRefresh, sort])
 
   function changePage(next: number) {
     setRows(null)
     setRowError('')
     setOffset(next)
+  }
+
+  const sortHeaders = {
+    sort,
+    onSort: (column: ImportRowSort) => {
+      setSort((current) => nextSort(current, column))
+      changePage(0)
+    },
   }
 
   function addCoverage(line: ImportLine) {
@@ -182,9 +199,10 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
           <TableContainer sx={{ maxWidth: '100%' }} tabIndex={0} aria-label='Scrollable preview rows'>
             <Table size='small' aria-label='Preview rows'>
               <TableHead><TableRow>
-                {['Row', 'Invoice', 'SKU', 'Quantity', 'Unit price', 'Order time (UTC)', 'Channel', 'Issues'].map((label) =>
-                  <TableCell key={label}>{label}</TableCell>)}
-                {batch.status === 'committed' && <TableCell>Sales Order ID</TableCell>}
+                {(Object.keys(rowColumns) as (keyof typeof rowColumns)[]).map((column) => (
+                  <SortableHeader key={column} {...sortHeaders} column={column}>{rowColumns[column]}</SortableHeader>
+                ))}
+                {batch.status === 'committed' && <SortableHeader {...sortHeaders} column='order'>Sales Order ID</SortableHeader>}
                 {editable && <TableCell>Coverage</TableCell>}
               </TableRow></TableHead>
               <TableBody>

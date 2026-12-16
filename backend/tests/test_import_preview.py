@@ -90,6 +90,10 @@ class ImportPreviewTests(unittest.TestCase):
         second = self.client.get(f"{path}/rows?limit=1&offset=1").json()
         self.assertEqual(second["items"][0]["row_number"], 3)
         self.assertIsNone(second["next_offset"])
+        for offset, price in enumerate(("8.40", "12.50")):
+            response = self.client.get(f"{path}/rows", params={"sort_by": "price", "limit": 1, "offset": offset})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["items"][0]["normalized"]["unit_price"], price)
         with Session(self.engine) as db:
             for model in (models.SalesOrder, models.SalesItem, models.Inventory, models.InventoryLog,
                           models.ForecastCoverage):
@@ -293,24 +297,31 @@ class ImportPreviewTests(unittest.TestCase):
         with Session(self.engine) as db:
             product = db.scalar(select(models.Product).where(models.Product.sku == "COF"))
 
-            def order(day, channel):
+            def order(day, channel, price):
                 return models.SalesOrder(
                     order_date=datetime(2020, 11, day, tzinfo=timezone.utc),
                     sales_channel=channel,
-                    total_amount=Decimal("2.00"),
+                    total_amount=price,
                     items=[models.SalesItem(product_id=product.id, quantity=1,
-                                            unit_price=Decimal("2.00"), line_total=Decimal("2.00"))],
+                                            unit_price=price, line_total=price)],
                 )
 
-            first, second, excluded = order(19, "OFFLINE"), order(18, "OFFLINE"), order(20, "ONLINE")
+            first = order(19, "OFFLINE", Decimal("2.00"))
+            second = order(18, "OFFLINE", Decimal("10.00"))
+            excluded = order(20, "ONLINE", Decimal("1.00"))
             db.add_all([first, second, excluded])
             db.commit()
             first_id, second_id, product_id = first.id, second.id, product.id
 
         filters = {"product_id": product_id, "sales_channel": "OFFLINE", "limit": 1}
-        for sort, expected in (("added", [second_id, first_id]), ("date", [first_id, second_id])):
+        for sort, expected in (
+            ({"sort": "added"}, [second_id, first_id]),
+            ({"sort": "date"}, [first_id, second_id]),
+            ({"sort_by": "amount", "sort_direction": "asc"}, [first_id, second_id]),
+            ({"sort_by": "amount", "sort_direction": "desc"}, [second_id, first_id]),
+        ):
             for offset, order_id in enumerate(expected):
-                response = self.client.get("/sales/page", params={**filters, "sort": sort, "offset": offset})
+                response = self.client.get("/sales/page", params={**filters, **sort, "offset": offset})
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()["total"], 2)
                 self.assertEqual([item["id"] for item in response.json()["items"]], [order_id])

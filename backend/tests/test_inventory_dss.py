@@ -293,6 +293,11 @@ class ExceptionApiTests(DatabaseFixture):
                     "limit": 1, "offset": offset,
                 })
                 self.assertEqual(response.json()["items"][0]["id"], recommendation_id)
+        response = self.client.get("/decisions/inbox", params={
+            "mode": "simulation", "run_id": run.run_id, "sort_by": "quantity", "limit": 1,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["items"][0]["id"], clear["id"])
         self.client.patch(f"/decisions/recommendations/{urgent['id']}", json={"action": "approved"})
         response = self.client.get("/decisions/inbox", params={"mode": "simulation", "status": "approved"})
         self.assertEqual(response.json()["total"], 1)
@@ -382,6 +387,9 @@ class ExceptionApiTests(DatabaseFixture):
             "planned_replenishment", "excess_stock_review", "insufficient_evidence", "not_generated",
             "insufficient_evidence", "insufficient_evidence", "no_exception",
         ])
+        for direction, expected in (("asc", ids["urgent"]), ("desc", ids["later"])):
+            ordered = self.exceptions("exceptions-run", sort_by="shortage", sort_direction=direction, limit=1)
+            self.assertEqual(ordered["items"][0]["product_id"], expected)
         missing_data = self.exceptions("exceptions-run", classification="insufficient_evidence")
         self.assertEqual(missing_data["total"], 3)
         self.assertIsNone(missing_data["items"][0]["suggested_quantity"])

@@ -5,17 +5,21 @@ import type {
   ExceptionQuery,
   InventoryExceptionPage,
   InboxRecommendation,
+  InboxSort,
   PolicyValues,
   Recommendation,
   RecommendationRequest,
+  RecommendationSort,
   ReplenishmentPolicy,
   WeeklyForecast,
 } from '../types/replenishment'
 
+import type { TableSort } from '../utils/table-sort'
+
 const { DECISIONS } = API_PATHS
 
 export const decisionApi = {
-  async inbox(params: { run_id?: string; sort_product?: 'asc' | 'desc'; status?: string; search: string; limit: number; offset: number }, signal: AbortSignal) {
+  async inbox(params: { run_id?: string; status?: string; search: string; limit: number; offset: number } & Partial<TableSort<InboxSort>>, signal: AbortSignal) {
     return (await axios.get<{ items: InboxRecommendation[]; total: number }>(
       DECISIONS.INBOX, { params, signal },
     )).data
@@ -40,9 +44,9 @@ export const decisionApi = {
   async exceptions(params: ExceptionQuery, signal: AbortSignal) {
     return (await axios.get<InventoryExceptionPage>(DECISIONS.EXCEPTIONS, { params, signal })).data
   },
-  async recommendations(limit: number, offset: number) {
+  async recommendations(limit: number, offset: number, sort?: TableSort<RecommendationSort>) {
     return (await axios.get<Recommendation[]>(DECISIONS.RECOMMENDATIONS, {
-      params: { limit, offset },
+      params: { limit, offset, ...sort },
     })).data
   },
   async recommendation(id: number) {

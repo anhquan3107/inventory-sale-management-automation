@@ -83,6 +83,15 @@ class HistoricalSalesTests(DatabaseFixture):
         self.assertEqual(row["observed_days"], 2)
         self.assertTrue(row["is_partial"])
 
+    def test_sort_applies_to_all_aggregated_periods_before_paging(self):
+        params = {"product_id": self.first.id, "granularity": "weekly", "limit": 1}
+        top = self.get(**params, sort_by="quantity", sort_direction="desc")
+        self.assertEqual(top["items"][0]["quantity"], 28)
+        self.assertEqual(top["summary"]["total_units"], 36)
+        self.assertEqual(self.get(**params, sort_by="quantity", sort_direction="desc", offset=1)["items"][0]["quantity"], 8)
+        self.assertTrue(self.get(**params, sort_by="coverage", sort_direction="desc")["items"][0]["is_partial"])
+        self.assertFalse(self.get(**params, sort_by="coverage", sort_direction="asc")["items"][0]["is_partial"])
+
     def test_weekly_boundaries_and_complete_period(self):
         page = self.get(product_id=self.first.id, granularity="weekly")
         self.assertEqual(page["total"], 3)

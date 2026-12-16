@@ -1,3 +1,5 @@
+import SortableHeader from '../components/SortableHeader'
+import { useTableSort } from '../hooks/use-table-sort'
 import { useEffect, useState } from 'react'
 import {
   Alert,
@@ -44,6 +46,14 @@ const toErrorMessage = (error: unknown): string => {
 
 const Products = () => {
   const [products, setProducts] = useState<ProductResponse[]>([])
+  const catalog = useTableSort(products, {
+    id: (product) => product.id,
+    sku: (product) => product.sku,
+    name: (product) => product.name,
+    category: (product) => product.category,
+    price: (product) => Number(product.unit_price),
+    active: (product) => Number(product.is_active),
+  })
   const [loadingProducts, setLoadingProducts] = useState(false)
 
   const [errorMessage, setErrorMessage] = useState('')
@@ -465,16 +475,16 @@ const Products = () => {
                 <Table size='small'>
                   <TableHead>
                     <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>ID</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>SKU</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Name</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Category</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }} align='right'>
+                      <SortableHeader {...catalog.headers} column='id' sx={{ fontWeight: 700 }}>ID</SortableHeader>
+                      <SortableHeader {...catalog.headers} column='sku' sx={{ fontWeight: 700 }}>SKU</SortableHeader>
+                      <SortableHeader {...catalog.headers} column='name' sx={{ fontWeight: 700 }}>Name</SortableHeader>
+                      <SortableHeader {...catalog.headers} column='category' sx={{ fontWeight: 700 }}>Category</SortableHeader>
+                      <SortableHeader {...catalog.headers} column='price' sx={{ fontWeight: 700 }} align='right'>
                         Unit Price
-                      </TableCell>
-                      <TableCell sx={{ fontWeight: 700 }} align='center'>
+                      </SortableHeader>
+                      <SortableHeader {...catalog.headers} column='active' sx={{ fontWeight: 700 }} align='center'>
                         Active
-                      </TableCell>
+                      </SortableHeader>
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -485,7 +495,7 @@ const Products = () => {
                         </TableCell>
                       </TableRow>
                     ) : (
-                      products.map((product) => (
+                      catalog.rows.map((product) => (
                         <TableRow key={product.id} hover>
                           <TableCell>{product.id}</TableCell>
                           <TableCell>{product.sku}</TableCell>

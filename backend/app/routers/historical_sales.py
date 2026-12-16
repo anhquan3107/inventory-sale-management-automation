@@ -21,9 +21,11 @@ def products(current_user: dict = Depends(require_auth), db: Session = Depends(g
 def sales(product_id: int | None = Query(default=None, ge=1), date_from: date | None = None,
           date_to: date | None = None, granularity: Literal["daily", "weekly", "monthly"] = "daily",
           limit: int = Query(default=25, ge=1, le=200), offset: int = Query(default=0, ge=0),
+          sort_by: Literal["period", "product", "quantity", "observed_days", "coverage"] | None = None,
+          sort_direction: Literal["asc", "desc"] = "asc",
           current_user: dict = Depends(require_auth), db: Session = Depends(get_db)):
     try:
-        return historical_sales(db, product_id, date_from, date_to, granularity, limit, offset)
+        return historical_sales(db, product_id, date_from, date_to, granularity, limit, offset, sort_by, sort_direction)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except LookupError as error:

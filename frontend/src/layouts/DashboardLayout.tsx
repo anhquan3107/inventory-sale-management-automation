@@ -3,6 +3,7 @@ import { Box, Toolbar } from '@mui/material'
 import { Outlet } from 'react-router-dom'
 import Sidebar from '../components/layout/Sidebar'
 import TopBar from '../components/layout/TopBar'
+import { pagePadding } from './page-spacing'
 
 const DashboardLayout = () => {
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -29,11 +30,13 @@ const DashboardLayout = () => {
           component='main'
           sx={{
             flexGrow: 1,
-            p: { xs: 1.5, sm: 2, md: 3 },
-            backgroundColor: '#f4f6f8',
+            p: pagePadding,
+            backgroundColor: 'background.default',
           }}
         >
-          <Outlet />
+          <Box sx={{ maxWidth: 1440, mx: 'auto' }}>
+            <Outlet />
+          </Box>
         </Box>
       </Box>
     </Box>

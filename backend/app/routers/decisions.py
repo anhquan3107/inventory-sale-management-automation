@@ -87,6 +87,8 @@ def exceptions(
     mode: ExceptionMode = Query(default="simulation"),
     classification: ExceptionClassification | None = Query(default=None),
     review_status: ReviewStatus | None = Query(default=None),
+    sort_by: Literal["product", "classification", "shortage", "quantity", "status"] | None = None,
+    sort_direction: Literal["asc", "desc"] = "asc",
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     user_id: int = Depends(require_manager),
@@ -98,17 +100,19 @@ def exceptions(
         run = resolve_run(db, run_id.strip())
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
-    return list_exceptions(db, run, mode, limit, offset, classification, review_status)
+    return list_exceptions(db, run, mode, limit, offset, classification, review_status, sort_by, sort_direction)
 
 
 @router.get("/recommendations")
 def recommendations(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    sort_by: Literal["product", "sku", "date", "quantity", "status"] | None = None,
+    sort_direction: Literal["asc", "desc"] = "asc",
     user_id: int = Depends(require_manager),
     db: Session = Depends(get_db),
 ):
-    return list_recommendations(db, limit, offset)
+    return list_recommendations(db, limit, offset, sort_by, sort_direction)
 
 
 @router.get("/recommendations/{recommendation_id}")
@@ -128,6 +132,8 @@ def inbox(
     mode: ExceptionMode | None = Query(default=None),
     run_id: str | None = Query(default=None, min_length=1, max_length=36),
     sort_product: Literal["asc", "desc"] | None = Query(default=None),
+    sort_by: Literal["product", "priority", "quantity", "status"] | None = None,
+    sort_direction: Literal["asc", "desc"] = "asc",
     status: ReviewStatus | None = Query(default=None),
     search: str = Query(default="", max_length=200),
     limit: int = Query(default=20, ge=1, le=100),
@@ -135,7 +141,7 @@ def inbox(
     user_id: int = Depends(require_manager),
     db: Session = Depends(get_db),
 ):
-    return recommendation_inbox(db, mode, status, search, limit, offset, run_id, sort_product)
+    return recommendation_inbox(db, mode, status, search, limit, offset, run_id, sort_product, sort_by, sort_direction)
 
 
 @router.patch("/recommendations/{recommendation_id}")

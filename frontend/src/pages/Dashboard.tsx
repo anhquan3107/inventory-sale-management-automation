@@ -1,3 +1,5 @@
+import SortableHeader from '../components/SortableHeader'
+import { useTableSort } from '../hooks/use-table-sort'
 import { useEffect, useMemo, useState } from 'react'
 import {
   Alert,
@@ -67,6 +69,20 @@ const Dashboard = () => {
   const [revenueTrend, setRevenueTrend] = useState<RevenueTrendItem[]>([])
   const [topProducts, setTopProducts] = useState<TopProductItem[]>([])
   const [recentSales, setRecentSales] = useState<RecentSaleItem[]>([])
+
+  const revenue = useTableSort(revenueTrend, {
+    date: (item) => item.date,
+    revenue: (item) => Number(item.revenue),
+  })
+  const top = useTableSort(topProducts, {
+    product: (item) => item.product_name,
+    quantity: (item) => item.total_quantity_sold,
+  })
+  const recent = useTableSort(recentSales, {
+    order: (item) => item.sale_id,
+    channel: (item) => item.sales_channel,
+    amount: (item) => Number(item.total_amount),
+  })
 
   const [loading, setLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
@@ -231,10 +247,10 @@ const Dashboard = () => {
                   <Table size='small'>
                     <TableHead>
                       <TableRow>
-                        <TableCell sx={{ fontWeight: 700 }}>Date</TableCell>
-                        <TableCell sx={{ fontWeight: 700 }} align='right'>
+                        <SortableHeader {...revenue.headers} column='date' sx={{ fontWeight: 700 }}>Date</SortableHeader>
+                        <SortableHeader {...revenue.headers} column='revenue' sx={{ fontWeight: 700 }} align='right'>
                           Revenue
-                        </TableCell>
+                        </SortableHeader>
                       </TableRow>
                     </TableHead>
                     <TableBody>
@@ -245,7 +261,7 @@ const Dashboard = () => {
                           </TableCell>
                         </TableRow>
                       ) : (
-                        revenueTrend.map((item) => (
+                        revenue.rows.map((item) => (
                           <TableRow key={item.date} hover>
                             <TableCell>
                               {new Date(item.date).toLocaleDateString()}
@@ -272,10 +288,10 @@ const Dashboard = () => {
                   <Table size='small'>
                     <TableHead>
                       <TableRow>
-                        <TableCell sx={{ fontWeight: 700 }}>Product</TableCell>
-                        <TableCell sx={{ fontWeight: 700 }} align='right'>
+                        <SortableHeader {...top.headers} column='product' sx={{ fontWeight: 700 }}>Product</SortableHeader>
+                        <SortableHeader {...top.headers} column='quantity' sx={{ fontWeight: 700 }} align='right'>
                           Sold Qty
-                        </TableCell>
+                        </SortableHeader>
                       </TableRow>
                     </TableHead>
                     <TableBody>
@@ -286,7 +302,7 @@ const Dashboard = () => {
                           </TableCell>
                         </TableRow>
                       ) : (
-                        topProducts.map((item) => (
+                        top.rows.map((item) => (
                           <TableRow key={item.product_id} hover>
                             <TableCell>{item.product_name}</TableCell>
                             <TableCell align='right'>
@@ -311,11 +327,11 @@ const Dashboard = () => {
                   <Table size='small'>
                     <TableHead>
                       <TableRow>
-                        <TableCell sx={{ fontWeight: 700 }}>Order</TableCell>
-                        <TableCell sx={{ fontWeight: 700 }}>Channel</TableCell>
-                        <TableCell sx={{ fontWeight: 700 }} align='right'>
+                        <SortableHeader {...recent.headers} column='order' sx={{ fontWeight: 700 }}>Order</SortableHeader>
+                        <SortableHeader {...recent.headers} column='channel' sx={{ fontWeight: 700 }}>Channel</SortableHeader>
+                        <SortableHeader {...recent.headers} column='amount' sx={{ fontWeight: 700 }} align='right'>
                           Amount
-                        </TableCell>
+                        </SortableHeader>
                       </TableRow>
                     </TableHead>
                     <TableBody>
@@ -326,7 +342,7 @@ const Dashboard = () => {
                           </TableCell>
                         </TableRow>
                       ) : (
-                        recentSales.map((item) => (
+                        recent.rows.map((item) => (
                           <TableRow key={item.sale_id} hover>
                             <TableCell>
                               #{item.sale_id}{' '}

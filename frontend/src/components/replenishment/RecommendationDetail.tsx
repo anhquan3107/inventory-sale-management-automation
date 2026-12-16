@@ -11,6 +11,9 @@ import { apiErrorMessage } from '../../api/errors'
 import type { DecisionAction, Recommendation, RecommendationFinancialImpact } from '../../types/replenishment'
 import { formatDay, formatQuantity, formatTimestamp, integerInRange, modelLabel, weekLabel } from '../../utils/format'
 
+import SortableHeader from '../SortableHeader'
+import { nextSort, sortRows, type TableSort } from '../../utils/table-sort'
+
 interface Props {
   recommendation: Recommendation
   productLabel: string
@@ -26,6 +29,8 @@ const actionLabels: Record<DecisionAction, string> = {
 
 const money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
 const formatAmount = (value: string | null) => value === null ? 'Unavailable' : money.format(Number(value))
+
+type ProjectionSort = 'date' | 'demand' | 'receipts' | 'stock'
 
 function FinancialImpact({ estimate }: { estimate?: RecommendationFinancialImpact | null }) {
   if (!estimate) return null
@@ -77,6 +82,12 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
   const [error, setError] = useState('')
   const reviewAction = action && allowedActions.includes(action) ? action : allowedActions[0]
   const rejectOnly = allowedActions.length === 1 && reviewAction === 'rejected'
+
+  const [projectionSort, setProjectionSort] = useState<TableSort<ProjectionSort>>()
+  const projectionHeaders = {
+    sort: projectionSort,
+    onSort: (column: ProjectionSort) => setProjectionSort((current) => nextSort(current, column)),
+  }
 
   async function review(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -198,6 +209,16 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
     receiptTotal += quantity
     receiptsByWeek.set(arrival_week, (receiptsByWeek.get(arrival_week) ?? 0) + quantity)
   }
+  const projection = sortRows(snapshot.forecast.slice(0, result.projected_week_end_stock.length).map((week, index) => ({
+    week,
+    incoming: receiptsByWeek.get(index + 1) ?? 0,
+    value: result.projected_week_end_stock[index],
+  })), {
+    date: (row) => row.week.period_start,
+    demand: (row) => Number(row.week.quantity),
+    receipts: (row) => row.incoming,
+    stock: (row) => Number(row.value),
+  }, projectionSort)
   const receiptsAfterProtection = [...receiptsByWeek]
     .filter(([week]) => week > result.protection_weeks)
     .sort(([first], [second]) => first - second)
@@ -314,33 +335,28 @@ export default function RecommendationDetail({ recommendation, productLabel, onU
               <Table size='small'>
                 <TableHead>
                   <TableRow>
-                    <TableCell scope='col'>Week of</TableCell>
-                    <TableCell scope='col' align='right'>Demand</TableCell>
-                    <TableCell scope='col' align='right'>Receipts</TableCell>
-                    <TableCell scope='col' align='right'>Ending stock</TableCell>
+                    <SortableHeader {...projectionHeaders} column='date'>Week of</SortableHeader>
+                    <SortableHeader {...projectionHeaders} column='demand' align='right'>Demand</SortableHeader>
+                    <SortableHeader {...projectionHeaders} column='receipts' align='right'>Receipts</SortableHeader>
+                    <SortableHeader {...projectionHeaders} column='stock' align='right'>Ending stock</SortableHeader>
                   </TableRow>
                 </TableHead>
                 <TableBody>
-                  {result.projected_week_end_stock.map((value, index) => {
-                    const week = snapshot.forecast[index]
-                    if (!week) return null
-                    const incoming = receiptsByWeek.get(index + 1) ?? 0
-                    return (
-                      <TableRow key={week.period_start} hover>
-                        <TableCell component='th' scope='row' sx={{ whiteSpace: 'nowrap' }}>
-                          {formatDay(week.period_start)}
-                        </TableCell>
-                        <TableCell align='right'>{formatQuantity(week.quantity)}</TableCell>
-                        <TableCell align='right'>{formatQuantity(incoming)}</TableCell>
-                        <TableCell
-                          align='right'
-                          sx={{ fontWeight: Number(value) < 0 ? 700 : undefined }}
-                        >
-                          {formatQuantity(value)}
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
+                  {projection.map(({ week, incoming, value }) => (
+                    <TableRow key={week.period_start} hover>
+                      <TableCell component='th' scope='row' sx={{ whiteSpace: 'nowrap' }}>
+                        {formatDay(week.period_start)}
+                      </TableCell>
+                      <TableCell align='right'>{formatQuantity(week.quantity)}</TableCell>
+                      <TableCell align='right'>{formatQuantity(incoming)}</TableCell>
+                      <TableCell
+                        align='right'
+                        sx={{ fontWeight: Number(value) < 0 ? 700 : undefined }}
+                      >
+                        {formatQuantity(value)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
                 </TableBody>
               </Table>
             </TableContainer>

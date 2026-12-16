@@ -9,6 +9,7 @@ from models.inventory import Inventory
 from models.product import Product
 from models.replenishment import InventoryRecommendation, RecommendationDecision, ReplenishmentPolicy
 from schemas.replenishment import DecisionAction
+from utils.table_sort import sort_column
 from services.forecast_engine import resolve_run
 from services.incoming_supply import incoming_orders, weekly_receipts
 from services.m5_stock import M5_STOCK_DATE, is_m5_stock_product, saved_m5_stock
@@ -226,8 +227,20 @@ def recommendation_query(*, include_archived: bool = False):
     return query
 
 
-def list_recommendations(db: Session, limit: int, offset: int) -> list[dict]:
-    query = recommendation_query().order_by(InventoryRecommendation.id.desc()).limit(limit).offset(offset)
+def list_recommendations(db: Session, limit: int, offset: int, sort_by: str | None = None,
+                         sort_direction: str = "asc") -> list[dict]:
+    row = InventoryRecommendation
+    query = recommendation_query()
+    if sort_by:
+        columns = {
+            "product": func.lower(Product.name),
+            "sku": func.lower(Product.sku),
+            "date": row.snapshot["decision_date"].as_string(),
+            "quantity": row.suggested_quantity,
+            "status": row.status,
+        }
+        query = query.order_by(sort_column(columns[sort_by], sort_direction))
+    query = query.order_by(row.id.desc()).limit(limit).offset(offset)
     return [serialize_recommendation(*row, db=db) for row in db.execute(query)]
 
 
@@ -239,7 +252,8 @@ def get_recommendation(db: Session, recommendation_id: int) -> dict | None:
 
 def recommendation_inbox(db: Session, mode: str | None, status: str | None, search: str,
                          limit: int, offset: int, run_id: str | None = None,
-                         sort_product: str | None = None) -> dict:
+                         sort_product: str | None = None, sort_by: str | None = None,
+                         sort_direction: str = "asc") -> dict:
     row = InventoryRecommendation
     query = recommendation_query().add_columns(ForecastRun.run_id, ForecastRun.as_of_date).outerjoin(
         ForecastRun, ForecastRun.id == row.run_ref_id)
@@ -258,11 +272,22 @@ def recommendation_inbox(db: Session, mode: str | None, status: str | None, sear
     risk = row.snapshot["result"]["stockout_risk"].as_boolean()
     if not mode:
         query = query.order_by(ForecastRun.as_of_date.desc().nulls_last(), row.run_ref_id.desc())
-    if sort_product:
-        name = func.lower(Product.name)
-        query = query.order_by((name.asc() if sort_product == "asc" else name.desc()).nulls_last())
-    query = query.order_by(case((row.status == "pending", 0), else_=1),
-                           case((urgent.is_(True), 0), (risk.is_(True), 1), else_=2),
+    priority = case((urgent.is_(True), 0), (risk.is_(True), 1), else_=2)
+    if sort_by:
+        diagnostics = row.snapshot["diagnostics"]
+        excess = or_(diagnostics["excess_stock_review"].as_boolean().is_(True),
+                     diagnostics["zero_demand_stock_review"].as_boolean().is_(True))
+        columns = {
+            "product": func.lower(Product.name),
+            "priority": case((urgent.is_(True), 0), (risk.is_(True), 1), (excess, 2),
+                             (row.suggested_quantity > 0, 3), else_=4),
+            "quantity": row.suggested_quantity,
+            "status": case((row.status == "pending", "awaiting decision"), else_=row.status),
+        }
+        query = query.order_by(sort_column(columns[sort_by], sort_direction))
+    elif sort_product:
+        query = query.order_by(sort_column(func.lower(Product.name), sort_product))
+    query = query.order_by(case((row.status == "pending", 0), else_=1), priority,
                            row.created_at.desc(), row.id.desc()).limit(limit).offset(offset)
     items = []
     for recommendation, decision, product, policy, stock, public_run_id, review_date in db.execute(query):

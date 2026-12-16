@@ -1,3 +1,6 @@
+import { nextSort, type TableSort } from '../utils/table-sort'
+import SortableHeader from '../components/SortableHeader'
+import { useTableSort } from '../hooks/use-table-sort'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
@@ -84,7 +87,7 @@ const Sales = () => {
   }
 
   return (
-    <Box sx={{ maxWidth: 1500, mx: 'auto' }}>
+    <Box>
       <Paper elevation={0} sx={{ mb: 3, borderRadius: 3 }}>
         <Typography component='h1' variant='h5' sx={{ px: 3, pt: 2.5, pb: 0.5 }}>Sales</Typography>
         <Tabs value={tab} onChange={(_, value: SalesTab) => selectTab(value)}
@@ -128,7 +131,14 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
   const [filterDateTo, setFilterDateTo] = useState('')
   const [filterChannel, setFilterChannel] = useState('')
   const [filterProductId, setFilterProductId] = useState('')
-  const [sortBy, setSortBy] = useState<SalesSort>('added')
+  const [sort, setSort] = useState<TableSort<SalesSort>>({ sort_by: 'id', sort_direction: 'desc' })
+  const sortHeaders = {
+    sort,
+    onSort: (column: SalesSort) => {
+      setSort((current) => nextSort(current, column))
+      setPage(0)
+    },
+  }
 
   const [lookupOrderId, setLookupOrderId] = useState(initialOrderId)
   const [lookupDetail, setLookupDetail] = useState<SaleDetailRead | null>(null)
@@ -161,6 +171,20 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
     return map
   }, [products])
 
+  const productName = (id: number) => productById.get(id)?.name ?? `Product #${id}`
+  const draft = useTableSort(saleItems.map((item, index) => ({ ...item, index })), {
+    product: (item) => productName(item.product_id),
+    quantity: (item) => item.quantity,
+    price: (item) => item.unit_price,
+    total: (item) => item.quantity * item.unit_price,
+  })
+  const orderLines = useTableSort(lookupDetail?.items ?? [], {
+    product: (item) => productName(item.product_id),
+    quantity: (item) => item.quantity,
+    price: (item) => Number(item.unit_price),
+    total: (item) => Number(item.line_total),
+  })
+
   const resetMessages = (): void => {
     setErrorMessage('')
     setSuccessMessage('')
@@ -171,7 +195,7 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
     setLoadingSales(true)
     setSalesError('')
     salesApi.listPage({
-      ...appliedFilters, sort: sortBy, limit: rowsPerPage, offset: page * rowsPerPage,
+      ...appliedFilters, ...sort, limit: rowsPerPage, offset: page * rowsPerPage,
     }, controller.signal).then((data) => {
       if (controller.signal.aborted) return
       setSalesPage(data)
@@ -183,7 +207,7 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
       if (!controller.signal.aborted) setLoadingSales(false)
     })
     return () => controller.abort()
-  }, [appliedFilters, page, rowsPerPage, salesRevision, sortBy])
+  }, [appliedFilters, page, rowsPerPage, salesRevision, sort])
 
   useEffect(() => {
     let active = true
@@ -411,16 +435,16 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
               <Table size='small'>
                 <TableHead>
                   <TableRow>
-                    <TableCell sx={{ fontWeight: 700 }}>Product</TableCell>
-                    <TableCell sx={{ fontWeight: 700 }} align='right'>
+                    <SortableHeader {...draft.headers} column='product' sx={{ fontWeight: 700 }}>Product</SortableHeader>
+                    <SortableHeader {...draft.headers} column='quantity' sx={{ fontWeight: 700 }} align='right'>
                       Qty
-                    </TableCell>
-                    <TableCell sx={{ fontWeight: 700 }} align='right'>
+                    </SortableHeader>
+                    <SortableHeader {...draft.headers} column='price' sx={{ fontWeight: 700 }} align='right'>
                       Unit Price
-                    </TableCell>
-                    <TableCell sx={{ fontWeight: 700 }} align='right'>
+                    </SortableHeader>
+                    <SortableHeader {...draft.headers} column='total' sx={{ fontWeight: 700 }} align='right'>
                       Line Total
-                    </TableCell>
+                    </SortableHeader>
                     <TableCell sx={{ fontWeight: 700 }} align='center'>
                       Action
                     </TableCell>
@@ -434,8 +458,8 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
                       </TableCell>
                     </TableRow>
                   ) : (
-                    saleItems.map((item, index) => (
-                      <TableRow key={`${item.product_id}-${index}`} hover>
+                    draft.rows.map((item) => (
+                      <TableRow key={item.index} hover>
                         <TableCell>
                           {productById.get(item.product_id)?.name ??
                             `Product #${item.product_id}`}
@@ -448,7 +472,7 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
                         <TableCell align='center'>
                           <IconButton
                             size='small'
-                            onClick={() => handleRemoveItem(index)}
+                            onClick={() => handleRemoveItem(item.index)}
                           >
                             <DeleteOutlineIcon fontSize='small' />
                           </IconButton>
@@ -541,14 +565,14 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
                   <Table size='small'>
                     <TableHead>
                       <TableRow>
-                        <TableCell>Product</TableCell>
-                        <TableCell align='right'>Qty</TableCell>
-                        <TableCell align='right'>Unit Price</TableCell>
-                        <TableCell align='right'>Line Total</TableCell>
+                        <SortableHeader {...orderLines.headers} column='product'>Product</SortableHeader>
+                        <SortableHeader {...orderLines.headers} column='quantity' align='right'>Qty</SortableHeader>
+                        <SortableHeader {...orderLines.headers} column='price' align='right'>Unit Price</SortableHeader>
+                        <SortableHeader {...orderLines.headers} column='total' align='right'>Line Total</SortableHeader>
                       </TableRow>
                     </TableHead>
                     <TableBody>
-                      {lookupDetail.items.map((item, index) => (
+                      {orderLines.rows.map((item, index) => (
                         <TableRow key={`${item.product_id}-${index}`}>
                           <TableCell>
                             {productById.get(item.product_id)?.name ??
@@ -627,14 +651,6 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
               </Grid>
 
               <Grid size={{ xs: 12, md: 2 }}>
-                <TextField select label='Sort by' value={sortBy} fullWidth size='small'
-                  onChange={(event) => { setSortBy(event.target.value === 'date' ? 'date' : 'added'); setPage(0) }}>
-                  <MenuItem value='added'>Recently added</MenuItem>
-                  <MenuItem value='date'>Newest sale date</MenuItem>
-                </TextField>
-              </Grid>
-
-              <Grid size={{ xs: 12, md: 2 }}>
                 <Stack direction='row' spacing={1}>
                   <Button
                     variant='contained'
@@ -666,12 +682,12 @@ const SalesPage = ({ initialOrderId, active }: { initialOrderId: string; active:
                 <Table size='small'>
                   <TableHead>
                     <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>Order ID</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Order Date</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }}>Channel</TableCell>
-                      <TableCell sx={{ fontWeight: 700 }} align='right'>
+                      <SortableHeader {...sortHeaders} column='id' sx={{ fontWeight: 700 }}>Order ID</SortableHeader>
+                      <SortableHeader {...sortHeaders} column='date' sx={{ fontWeight: 700 }}>Order Date</SortableHeader>
+                      <SortableHeader {...sortHeaders} column='channel' sx={{ fontWeight: 700 }}>Channel</SortableHeader>
+                      <SortableHeader {...sortHeaders} column='amount' sx={{ fontWeight: 700 }} align='right'>
                         Total Amount
-                      </TableCell>
+                      </SortableHeader>
                     </TableRow>
                   </TableHead>
                   <TableBody>

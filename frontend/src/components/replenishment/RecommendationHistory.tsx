@@ -1,3 +1,4 @@
+import SortableHeader from '../../components/SortableHeader'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -7,8 +8,10 @@ import {
 import { decisionApi } from '../../api/decision'
 import { apiErrorMessage } from '../../api/errors'
 import type { ProductResponse } from '../../types/product'
-import type { Recommendation } from '../../types/replenishment'
+import type { Recommendation, RecommendationSort } from '../../types/replenishment'
 import { formatDay, formatQuantity } from '../../utils/format'
+
+import { nextSort, type TableSort } from '../../utils/table-sort'
 
 const pageSize = 10
 
@@ -26,7 +29,15 @@ export default function RecommendationHistory({ products }: Props) {
   const [offset, setOffset] = useState(0)
   const [attempt, setAttempt] = useState(0)
   const [page, setPage] = useState<Page | null>(null)
-  const key = `${offset}:${attempt}`
+  const [sort, setSort] = useState<TableSort<RecommendationSort>>()
+  const key = JSON.stringify([offset, attempt, sort])
+  const sortHeaders = {
+    sort,
+    onSort: (column: RecommendationSort) => {
+      setSort((current) => nextSort(current, column))
+      setOffset(0)
+    },
+  }
   const ready = page?.key === key
   const items = ready ? page.items.slice(0, pageSize) : []
   const hasNext = ready && page.items.length > pageSize
@@ -34,7 +45,7 @@ export default function RecommendationHistory({ products }: Props) {
 
   useEffect(() => {
     let ignore = false
-    decisionApi.recommendations(pageSize + 1, offset)
+    decisionApi.recommendations(pageSize + 1, offset, sort)
       .then((items) => { if (!ignore) setPage({ key, items, error: '' }) })
       .catch((error) => {
         if (!ignore) setPage({
@@ -42,7 +53,7 @@ export default function RecommendationHistory({ products }: Props) {
         })
       })
     return () => { ignore = true }
-  }, [key, offset])
+  }, [key, offset, sort])
 
   return (
     <Paper
@@ -97,11 +108,11 @@ export default function RecommendationHistory({ products }: Props) {
             <Table size='small'>
               <TableHead>
                 <TableRow>
-                  <TableCell scope='col'>Product</TableCell>
-                  <TableCell scope='col'>SKU</TableCell>
-                  <TableCell scope='col'>Review date</TableCell>
-                  <TableCell scope='col' align='right'>Suggested order</TableCell>
-                  <TableCell scope='col'>Status</TableCell>
+                  <SortableHeader {...sortHeaders} column='product'>Product</SortableHeader>
+                  <SortableHeader {...sortHeaders} column='sku'>SKU</SortableHeader>
+                  <SortableHeader {...sortHeaders} column='date'>Review date</SortableHeader>
+                  <SortableHeader {...sortHeaders} column='quantity' align='right'>Suggested order</SortableHeader>
+                  <SortableHeader {...sortHeaders} column='status'>Status</SortableHeader>
                   <TableCell scope='col' align='right'>Manager review</TableCell>
                 </TableRow>
               </TableHead>
