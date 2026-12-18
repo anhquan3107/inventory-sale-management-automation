@@ -10,6 +10,7 @@ import type { CoverageConfirmation, ImportBatch, ImportCommitRequest, ImportIssu
 import { ImportCoverage } from './ImportCoverage'
 import type { CoverageDraft } from './ImportCoverage'
 import { importPanel } from './importPanel'
+import { importStatus } from './importStatus'
 
 import SortableHeader from '../SortableHeader'
 import { nextSort, type TableSort } from '../../utils/table-sort'
@@ -20,7 +21,7 @@ const rowColumns = {
 } satisfies Partial<Record<ImportRowSort, string>>
 
 const pageSize = 25
-const repreviewCodes = ['stale_preview', 'stale_products', 'invoice_conflict', 'batch_not_found']
+const repreviewCodes = ['stale_preview', 'stale_products', 'invoice_conflict', 'batch_not_found', 'm5_conflict']
 
 function completedUtcDay() {
   return new Date(Date.now() - 86400000).toISOString().slice(0, 10)
@@ -35,7 +36,8 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
   onCommitted: (batch: ImportBatch) => void
 }) {
   const [offset, setOffset] = useState(0)
-  const [sort, setSort] = useState<TableSort<ImportRowSort>>()
+  const [sort, setSort] = useState<TableSort<ImportRowSort> | undefined>(
+    batch.report.error_count ? { sort_by: 'issues', sort_direction: 'desc' } : undefined)
   const [rows, setRows] = useState<ImportPage<ImportRow> | null>(null)
   const [rowError, setRowError] = useState('')
   const [rowRefresh, setRowRefresh] = useState(0)
@@ -137,7 +139,8 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
   const report = batch.report
   const breakdown = report.invoice_breakdown
   const summary = batch.commit_summary
-  const editable = batch.status === 'ready' && !needsPreview && !retry
+  const m5 = report.m5
+  const editable = !m5 && batch.status === 'ready' && !needsPreview && !retry
 
   return (
     <Paper elevation={0} sx={importPanel}>
@@ -146,7 +149,7 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
           <Typography variant='h6' sx={{ fontWeight: 700 }}>
             {batch.status === 'committed' ? 'Import result' : 'Review preview'}
           </Typography>
-          <Chip size='small' label={batch.status} color={batch.status === 'blocked' ? 'error' : 'success'} />
+          <Chip size='small' label={importStatus(batch)} color={batch.status === 'blocked' ? 'error' : 'success'} />
         </Stack>
         <Typography variant='body2' color='text.secondary' sx={{ overflowWrap: 'anywhere' }}>
           {batch.file_name ?? 'CSV upload'} · {batch.source_system} · Batch {batch.id}
@@ -154,13 +157,24 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
         <Stack direction='row' spacing={1} flexWrap='wrap' useFlexGap>
           <Chip size='small' label={`${report.row_count} rows`} />
           {breakdown && <>
-            <Chip size='small' label={`${breakdown.new} new invoices`} />
+            <Chip size='small' label={`${breakdown.new} new ${m5 ? 'or updated days' : 'invoices'}`} />
             <Chip size='small' label={`${breakdown.duplicate} duplicates`} />
             <Chip size='small' label={`${breakdown.conflicting} conflicts`} />
           </>}
           <Chip size='small' label={`${report.error_count} errors`} />
           <Chip size='small' label={`${report.warning_count} warnings`} />
         </Stack>
+        {m5 && <Alert severity={report.error_count ? 'error' : 'info'}>
+          {m5.store} · {m5.items} matched products · {m5.first} to {m5.last} · {m5.new_days} new item-days.
+          {batch.status === 'ready' && !m5.new_days && ' All selected sales and zero-sale days are already recorded. There is nothing to commit.'}
+          {!!report.error_count && ' Review mismatched quantities or prices before uploading again.'}
+        </Alert>}
+        {m5 && batch.status === 'ready' && <Stack direction='row' spacing={1}>
+          {m5.new_days === 0 ? <>
+            <Button variant='contained' disabled>Nothing to import</Button>
+            <Button component={Link} to='/sales?tab=trends'>View sales trends</Button>
+          </> : <Button component='a' href='#import-confirmation' variant='outlined'>Review coverage and commit</Button>}
+        </Stack>}
         {summary && <Alert severity='success'>
           Imported {summary.imported_invoices} invoices and {summary.imported_items} items.
           {' '}Skipped {summary.duplicate_invoices} duplicate invoices. Total {summary.imported_total}.
@@ -210,7 +224,11 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
                   <TableRow key={row_number}>
                     <TableCell>{row_number}</TableCell>
                     <TableCell>{line?.invoice_no ?? '—'}</TableCell>
-                    <TableCell>{line?.sku ?? '—'}</TableCell>
+                    <TableCell>{line?.sku ?? '—'}
+                      {line?.classification && <Typography variant='caption' display='block'>
+                        {line.classification} · Week {line.wm_yr_wk ?? '—'}
+                      </Typography>}
+                    </TableCell>
                     <TableCell>{line?.quantity ?? '—'}</TableCell>
                     <TableCell>{line?.unit_price ?? '—'}</TableCell>
                     <TableCell>{line?.order_date ?? '—'}</TableCell>
@@ -244,7 +262,11 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
               onClick={() => { if (rows.next_offset !== null) changePage(rows.next_offset) }}>Next</Button>
           </Stack>
         </>}
-        {batch.status === 'ready' && <Stack component='form' spacing={2} onSubmit={submit}>
+        {batch.status === 'ready' && (!m5 || m5.new_days > 0) && <Stack id='import-confirmation' component='form' spacing={2} onSubmit={submit}>
+          {m5 ? <Alert severity='info'>
+            Committing confirms full daily coverage from the first recorded sale through the last uploaded day,
+            including zero sales. All-zero series use the entire calendar window. Current stock stays unchanged.
+          </Alert> : <>
           <Typography variant='subtitle1' sx={{ fontWeight: 600 }}>Optional forecast coverage</Typography>
           <Typography variant='body2' color='text.secondary'>
             Add coverage from a product row only for complete UTC days. Commit records historical sales without changing stock.
@@ -254,6 +276,7 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
             latestDate={completedUtcDay()}
             onChange={(value) => setDrafts((items) => items.map((item) => item.product_id === value.product_id ? value : item))}
             onRemove={() => setDrafts((items) => items.filter((item) => item.product_id !== draft.product_id))} />)}
+          </>}
           {(error || retry) && <Alert severity='error'>
             {error || 'The commit result is uncertain. Retry with the original request.'}
           </Alert>}
@@ -266,7 +289,7 @@ export function ImportReview({ batch, disabled, retry, onRetry, onBusy, onCommit
           </Box>
         </Stack>}
         {summary && <Stack direction='row' spacing={1}>
-          <Button component={Link} to='/sales'>View sales</Button>
+          <Button component={Link} to={m5 ? '/sales?tab=trends' : '/sales'}>View sales</Button>
           {batch.coverage_changes.length > 0 && <Button component={Link} to='/products'>View products</Button>}
         </Stack>}
       </Stack>

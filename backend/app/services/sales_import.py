@@ -17,6 +17,7 @@ from models.sales_import import ImportBatch, ImportInvoice, ImportRow
 from models.sales_item import SalesItem
 from models.sales_order import SalesOrder
 from schemas.sales_import import CoverageConfirmation
+from services import m5_import
 from services.import_validation import (
     Invoice, Issue, MAX_COLUMNS, MAX_HEADER, MAX_IDENTIFIER, SalesLine, validate_sales_csv,
 )
@@ -50,6 +51,36 @@ def _validation_fingerprint(rows) -> str:
     return sha256(payload.encode()).hexdigest()
 
 
+def stage_m5(db, data, user_id):
+    observations, info, mapping, existing = m5_import.prepare(db, data)
+    ranges = m5_import.windows(observations, existing)
+    counts, changes, _ = m5_import.compare(db, observations, info, existing)
+    batch_id = str(uuid4())
+    rows = []
+    for number, line in enumerate(observations, 1):
+        issues = []
+        if line["classification"] == "conflicting":
+            reason = f"Saved {line['saved_quantity']} units"
+            if line["saved_price"]:
+                reason += f" at {line['saved_price']} each"
+            field = "quantity" if line["quantity"] != line["saved_quantity"] else "unit_price"
+            issues.append(asdict(Issue("m5_conflict", reason + ". Check the source data.", number, field)))
+        rows.append({"batch_id": batch_id, "row_number": number, "normalized": line, "issues": issues})
+    errors = sum(bool(row["issues"]) for row in rows)
+    now = datetime.now(timezone.utc)
+    report = {"headers": list(observations[0]), "row_count": len(rows), "valid_row_count": len(rows) - errors,
+              "eligible_invoice_count": counts["new"], "invoice_breakdown": counts,
+              "error_count": errors, "warning_count": 0, "issues": [], "m5_data": info,
+              "m5": {"store": info["config"]["store_id"], "items": len(mapping), "new_days": len(changes),
+                     "first": min(a for a, _ in ranges.values()).isoformat(),
+                     "last": max(b for _, b in ranges.values()).isoformat()}}
+    batch = ImportBatch(id=batch_id, source_system="m5", file_name=f"M5-{report['m5']['store']}.csv",
+        file_sha256=sha256(data).hexdigest(), parser_version=PARSER_VERSION, mapping=mapping,
+        status="blocked" if errors else "ready", report=report, uploaded_by_user_id=user_id,
+        created_at=now, expires_at=now + PREVIEW_LIFETIME)
+    return _save_preview(db, batch, rows)
+
+
 def stage_preview(
     db: Session,
     data: bytes,
@@ -77,11 +108,11 @@ def stage_preview(
     issues = list(result.issues)
     if ready:
         invoice_breakdown = {"new": 0, "duplicate": 0, "conflicting": 0}
-        for invoice, status in _classify_invoices(db, source_system, result.invoices):
+        for invoice, status, message in _classify_invoices(db, source_system, result.invoices):
             invoice_breakdown[status] += 1
             if status == "conflicting":
                 issues.append(Issue(
-                    "invoice_conflict", _invoice_conflict_message(invoice.number),
+                    "invoice_conflict", message,
                     invoice.lines[0].row, "invoice_no",
                 ))
         ready = invoice_breakdown["conflicting"] == 0
@@ -112,10 +143,6 @@ def stage_preview(
         uploaded_by_user_id=user_id, created_at=now, expires_at=now + PREVIEW_LIFETIME,
     )
 
-    expired = select(ImportBatch.id).where(
-        ImportBatch.status.in_(PREVIEW_STATUSES), ImportBatch.expires_at <= now,
-    ).order_by(ImportBatch.expires_at, ImportBatch.id).limit(10).with_for_update(skip_locked=True)
-    db.execute(delete(ImportBatch).where(ImportBatch.id.in_(expired)))
     rows = []
     for number, row in result.rows:
         normalized = None
@@ -129,8 +156,16 @@ def stage_preview(
             }
         rows.append({"batch_id": batch_id, "row_number": number,
                      "normalized": normalized, "issues": row_issues.get(number, [])})
-    if ready:
-        report["validation_fingerprint"] = _validation_fingerprint(
+    return _save_preview(db, batch, rows)
+
+
+def _save_preview(db, batch, rows):
+    expired = select(ImportBatch.id).where(
+        ImportBatch.status.in_(PREVIEW_STATUSES), ImportBatch.expires_at <= batch.created_at,
+    ).order_by(ImportBatch.expires_at, ImportBatch.id).limit(10).with_for_update(skip_locked=True)
+    db.execute(delete(ImportBatch).where(ImportBatch.id.in_(expired)))
+    if batch.status == "ready":
+        batch.report["validation_fingerprint"] = _validation_fingerprint(
             (row["row_number"], row["normalized"]) for row in rows
         )
     db.add(batch)
@@ -178,6 +213,18 @@ def commit_preview(
         if not rows or _validation_fingerprint([list(row) for row in rows]) != batch.report.get("validation_fingerprint"):
             raise ImportCommitError(409, "stale_preview", "The reviewed data changed. Upload the CSV again.")
 
+        if batch.source_system == "m5":
+            if declarations or "m5_data" not in batch.report:
+                raise ImportCommitError(409, "invalid_m5", "Use the M5 preview with automatic coverage.")
+            lines = [line for _, line in rows]
+            m5_import.lock_store_orders(db)
+            _lock_products(db, {line["product_id"]: line["sku"] for line in lines})
+            try:
+                summary = m5_import.commit(db, batch, lines, _coverage_snapshot)
+            except ValueError as error:
+                raise ImportCommitError(409, "m5_conflict", str(error)) from error
+            return _finish_commit(db, batch, user_id, request_key, summary)
+
         invoices, expected_products = _reviewed_invoices(rows)
         for entry in declarations:
             if entry.product_id not in expected_products or entry.observed_through >= now.date():
@@ -187,11 +234,11 @@ def commit_preview(
                 )
         _lock_products(db, expected_products)
         new_invoices = []
-        for invoice, status in _classify_invoices(db, batch.source_system, tuple(invoices.values())):
+        for invoice, status, message in _classify_invoices(db, batch.source_system, tuple(invoices.values())):
             if status == "new":
                 new_invoices.append(invoice)
             elif status == "conflicting":
-                raise ImportCommitError(409, "invoice_conflict", _invoice_conflict_message(invoice.number))
+                raise ImportCommitError(409, "invoice_conflict", message)
 
         orders = [
             SalesOrder(
@@ -226,17 +273,11 @@ def commit_preview(
         coverage_changes.extend(_revise_backfilled_coverage(
             db, batch, new_invoices, {entry.product_id for entry in declarations}, user_id, now,
         ))
-        batch.status = "committed"
-        batch.committed_at = datetime.now(timezone.utc)
-        batch.committed_by_user_id = user_id
-        batch.commit_request_key = request_key
-        batch.commit_summary = {
+        return _finish_commit(db, batch, user_id, request_key, {
             "imported_invoices": len(new_invoices), "duplicate_invoices": len(invoices) - len(new_invoices),
             "imported_items": item_count, "imported_total": format(total, ".2f"),
             "coverage_changes": coverage_changes, "coverage_fingerprint": coverage_fingerprint,
-        }
-        db.commit()
-        return batch
+        })
     except IntegrityError as error:
         db.rollback()
         raise ImportCommitError(
@@ -245,6 +286,16 @@ def commit_preview(
     except Exception:
         db.rollback()
         raise
+
+
+def _finish_commit(db, batch, user_id, request_key, summary):
+    batch.status = "committed"
+    batch.committed_at = datetime.now(timezone.utc)
+    batch.committed_by_user_id = user_id
+    batch.commit_request_key = request_key
+    batch.commit_summary = summary
+    db.commit()
+    return batch
 
 
 def _coverage_snapshot(coverage: ForecastCoverage) -> dict:
@@ -391,7 +442,7 @@ def _invoice_conflict_message(number: str) -> str:
 
 def _classify_invoices(
     db: Session, source_system: str, invoices: tuple[Invoice, ...],
-) -> list[tuple[Invoice, Literal["new", "duplicate", "conflicting"]]]:
+) -> list[tuple[Invoice, Literal["new", "duplicate", "conflicting"], str]]:
     ordered = sorted(invoices, key=lambda invoice: invoice.number)
     numbers = [invoice.number for invoice in ordered]
     existing = {}
@@ -399,13 +450,16 @@ def _classify_invoices(
         existing.update(db.execute(select(ImportInvoice.invoice_no, ImportInvoice.fingerprint).where(
             ImportInvoice.source_system == source_system, ImportInvoice.invoice_no.in_(numbers[start:start + 1000]),
         )).tuples().all())
+    m5_ids = set(db.scalars(select(ForecastCoverage.product_id).where(ForecastCoverage.source == "m5")))
     classified = []
     for invoice in ordered:
         previous = existing.get(invoice.number)
-        if previous is None:
-            classified.append((invoice, "new"))
+        if invoice.number.startswith("M5/") or any(line.product_id in m5_ids for line in invoice.lines):
+            classified.append((invoice, "conflicting", "Use M5 daily sales for M5 products and store-day references."))
+        elif previous is None:
+            classified.append((invoice, "new", ""))
         elif previous == invoice.fingerprint:
-            classified.append((invoice, "duplicate"))
+            classified.append((invoice, "duplicate", ""))
         else:
-            classified.append((invoice, "conflicting"))
+            classified.append((invoice, "conflicting", _invoice_conflict_message(invoice.number)))
     return classified

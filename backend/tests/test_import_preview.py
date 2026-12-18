@@ -73,6 +73,80 @@ class ImportPreviewTests(unittest.TestCase):
             "Content-Type": "text/csv", "X-Import-Source": "business-sales", **headers,
         })
 
+    def m5(self, item="A", sku="COF", quantities="2,0,3", price="2.50"):
+        data = {"store": "CA_1", "items": {item: sku},
+                "sales": f"item_id,store_id,cat_id,dept_id,state_id,d_1,d_2,d_3\n{item},CA_1,F,F1,CA,{quantities}",
+                "calendar": "d,date,wm_yr_wk\nd_1,2020-11-16,1\nd_2,2020-11-17,1\nd_3,2020-11-18,1",
+                "prices": f"item_id,store_id,wm_yr_wk,sell_price\n{item},CA_1,1,{price}"}
+        return self.client.post("/imports/m5/preview", json=data)
+
+    def test_m5_review_commit_and_replay(self):
+        response = self.m5()
+        self.assertEqual(response.status_code, 201, response.text)
+        batch = response.json()
+        self.assertEqual(batch["report"]["row_count"], 3)
+        self.assertEqual(batch["report"]["invoice_breakdown"]["new"], 2)
+        stale = self.m5().json()
+        committed = self.commit_batch(batch["id"])
+        self.assertEqual(committed.status_code, 200, committed.text)
+        self.assertEqual(committed.json()["commit_summary"]["imported_total"], "12.50")
+        self.assertEqual(self.commit_batch(batch["id"]).json(), committed.json())
+        self.assertEqual(self.commit_batch(stale["id"]).status_code, 409)
+        self.assertEqual(self.m5(sku="").json()["report"]["invoice_breakdown"]["duplicate"], 2)
+        self.assertEqual(self.m5(sku="TEA").status_code, 422)
+        self.assertEqual(self.m5(price="1.222").status_code, 422)
+        for quantities in ["0,0,3", "2,1,3", "9,0,3"]:
+            conflict = self.m5(quantities=quantities).json()
+            self.assertEqual(conflict["status"], "blocked")
+            self.assertEqual(self.commit_batch(conflict["id"]).status_code, 409)
+        self.assertEqual(self.m5(price="3").json()["report"]["error_count"], 2)
+        self.assertEqual(self.upload().json()["status"], "blocked")
+        with Session(self.engine) as db:
+            from services.historical_sales import historical_sales
+            report = historical_sales(db, None, None, None, "daily", 10, 0)
+            self.assertEqual(report["summary"]["total_units"], 5)
+            self.assertEqual(report["summary"]["daily_records"], 3)
+            self.assertEqual(db.scalar(select(func.count()).select_from(models.InventoryLog)), 0)
+            self.assertEqual(db.scalar(select(func.count()).select_from(models.Inventory)), 0)
+
+    def test_m5_extension_supplies_weekly_forecast(self):
+        from services.forecast_data_prep import get_history
+        self.commit_batch(self.m5().json()["id"])
+        data = {"store": "CA_1", "items": {"A": ""},
+                "sales": "item_id,store_id,cat_id,dept_id,state_id,d_1,d_2,d_3,d_4\nA,CA_1,F,F1,CA,2,0,0,4",
+                "calendar": "d,date,wm_yr_wk\nd_1,2020-11-19,1\nd_2,2020-11-20,1\nd_3,2020-11-21,2\nd_4,2020-11-22,2",
+                "prices": "item_id,store_id,wm_yr_wk,sell_price\nA,CA_1,1,2.50\nA,CA_1,2,3.00"}
+        preview = self.client.post("/imports/m5/preview", json=data)
+        self.assertEqual(preview.status_code, 201, preview.text)
+        result = self.commit_batch(preview.json()["id"])
+        self.assertEqual(result.status_code, 200, result.text)
+        with Session(self.engine) as db:
+            product_id = db.scalar(select(models.Product.id).where(models.Product.sku == "COF"))
+            history = get_history(db, product_id, "weekly", datetime(2020, 11, 23).date())
+            self.assertEqual(history["status"], "ready")
+            self.assertEqual(history["rows"][0]["quantity"], 11)
+            self.assertEqual(history["rows"][0]["unit_price"], 2.50)
+            self.assertEqual(history["configuration"]["item_id"], "A")
+
+    def test_m5_seed_identity_and_existing_store_day(self):
+        batch = self.m5().json()
+        self.commit_batch(batch["id"])
+        with Session(self.engine) as db:
+            coverage = db.scalar(select(models.ForecastCoverage))
+            coverage.configuration = {k: v for k, v in coverage.configuration.items() if k != "upload_origin"}
+            db.query(ImportInvoice).delete()
+            db.commit()
+        catalog = self.client.get("/imports/m5/catalog").json()[0]
+        self.assertEqual((catalog["orders"], catalog["items"]), (2, ["A"]))
+        duplicate = self.m5(sku="").json()
+        self.assertEqual(duplicate["report"]["m5"]["new_days"], 0)
+        other = self.m5(item="B", sku="TEA").json()
+        result = self.commit_batch(other["id"]).json()
+        self.assertEqual(result["commit_summary"]["imported_items"], 2)
+        with Session(self.engine) as db:
+            self.assertEqual(db.scalar(select(func.count()).select_from(models.SalesOrder)), 2)
+            self.assertEqual(db.scalar(select(func.sum(models.SalesOrder.total_amount))), Decimal("25.00"))
+
     def test_ready_preview_history_and_paginated_rows(self):
         response = self.upload()
         self.assertEqual(response.status_code, 201, response.text)

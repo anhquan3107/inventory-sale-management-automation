@@ -80,3 +80,5 @@ docs/
 # Licensed public input data stays local; importer manifests are printed separately.
 /data/m5/
 /m5-forecasting-accuracy/
+frontend/m5-import.test.mjs
+/import-test-csv/
