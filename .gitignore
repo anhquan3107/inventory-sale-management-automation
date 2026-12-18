@@ -82,3 +82,4 @@ docs/
 /m5-forecasting-accuracy/
 frontend/m5-import.test.mjs
 /import-test-csv/
+.vscode/settings.json
