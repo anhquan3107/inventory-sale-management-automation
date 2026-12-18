@@ -1,6 +1,9 @@
 import axios from './axios'
 import { API_PATHS } from './paths'
 import type {
+  BatchReportBatch,
+  BatchReportDateRange,
+  BatchReportOption,
   DecisionRequest,
   ExceptionQuery,
   InventoryExceptionPage,
@@ -23,6 +26,12 @@ export const decisionApi = {
     return (await axios.get<{ items: InboxRecommendation[]; total: number }>(
       DECISIONS.INBOX, { params, signal },
     )).data
+  },
+  async batchReportOptions(signal: AbortSignal, params?: BatchReportDateRange) {
+    return (await axios.get<BatchReportOption[]>(DECISIONS.BATCH_REPORT_OPTIONS, { params, signal })).data
+  },
+  async batchReport(params: { run_id: string } | BatchReportDateRange, signal: AbortSignal) {
+    return (await axios.get<BatchReportBatch[]>(DECISIONS.BATCH_REPORT, { params, signal })).data
   },
   async weeklyForecast(productId: number, runId?: string) {
     return (await axios.get<WeeklyForecast>(DECISIONS.WEEKLY_FORECAST, {

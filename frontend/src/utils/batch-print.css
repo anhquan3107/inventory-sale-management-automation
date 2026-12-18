@@ -1,0 +1,79 @@
+.batch-print-document {
+  display: none;
+}
+
+@media print {
+  body:has(> .batch-print-document) {
+    margin: 0;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  body:has(> .batch-print-document) > :not(.batch-print-document) {
+    display: none !important;
+  }
+
+  .batch-print-document {
+    display: block;
+    color: #000;
+    font: 10pt/1.4 system-ui, sans-serif;
+    overflow-wrap: anywhere;
+  }
+
+  .batch-print-document h1 {
+    font-size: 18pt;
+  }
+
+  .batch-print-document h2 {
+    font-size: 13pt;
+  }
+
+  .batch-print-document h3 {
+    font-size: 11pt;
+  }
+
+  .batch-print-document h3 small {
+    font-weight: normal;
+  }
+
+  .batch-print-document h1,
+  .batch-print-document h2,
+  .batch-print-document h3,
+  .batch-print-document p {
+    margin: 0 0 3pt;
+  }
+
+  .batch-print-document header,
+  .batch-print-document h3 {
+    break-after: avoid;
+  }
+
+  .batch-print-document section + section {
+    break-before: page;
+  }
+
+  .batch-print-document section {
+    margin-top: 12pt;
+  }
+
+  .batch-print-document article {
+    border-top: 0.5pt solid #888;
+    padding: 6pt 0;
+    break-inside: avoid;
+  }
+
+  .batch-print-comment {
+    white-space: pre-wrap;
+  }
+
+  .batch-print-forecast {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 3pt 8pt;
+    margin: 0;
+  }
+
+  .batch-print-forecast dd {
+    margin: 0;
+  }
+}

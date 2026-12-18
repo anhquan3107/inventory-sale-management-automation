@@ -45,6 +45,8 @@ export const API_PATHS = {
   },
   DECISIONS: {
     INBOX: '/decisions/inbox',
+    BATCH_REPORT: '/decisions/batch-report',
+    BATCH_REPORT_OPTIONS: '/decisions/batch-report/batches',
     WEEKLY_FORECAST: '/decisions/weekly-forecast',
     POLICIES: '/decisions/policies',
     POLICY: (productId: number) => `/decisions/policies/${productId}`,
