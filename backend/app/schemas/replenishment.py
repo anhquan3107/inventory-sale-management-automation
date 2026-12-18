@@ -6,6 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 DecisionAction = Literal["approved", "modified", "rejected"]
+RecommendationPriority = Literal[
+    "evidence_incomplete", "needs_new_assessment", "urgent_shortage", "shortage_projected",
+    "excess_stock", "replenishment", "no_order_needed",
+]
 
 
 class ReplenishmentForecastAccuracy(BaseModel):

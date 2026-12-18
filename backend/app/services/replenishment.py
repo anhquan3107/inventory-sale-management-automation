@@ -8,7 +8,7 @@ from models.forecast_run import ForecastRun
 from models.inventory import Inventory
 from models.product import Product
 from models.replenishment import InventoryRecommendation, RecommendationDecision, ReplenishmentPolicy
-from schemas.replenishment import DecisionAction
+from schemas.replenishment import DecisionAction, RecommendationPriority
 from utils.table_sort import sort_column
 from services.forecast_engine import resolve_run
 from services.incoming_supply import incoming_orders, weekly_receipts
@@ -209,6 +209,22 @@ def serialize_recommendation(row, decision=None, product=None, policy=None, stoc
     return result
 
 
+def recommendation_priority(item: dict) -> RecommendationPriority:
+    if not item["evidence_available"]:
+        return "evidence_incomplete"
+    if item["status"] == "pending" and not any(action != "rejected" for action in item["allowed_review_actions"]):
+        return "needs_new_assessment"
+    diagnostics = item["snapshot"]["diagnostics"]
+    if diagnostics.get("shortage_during_lead_time"):
+        return "urgent_shortage"
+    result = item["snapshot"].get("result")
+    if isinstance(result, dict) and result.get("stockout_risk"):
+        return "shortage_projected"
+    if diagnostics.get("excess_stock_review") or diagnostics.get("zero_demand_stock_review"):
+        return "excess_stock"
+    return "replenishment" if item["suggested_quantity"] else "no_order_needed"
+
+
 def recommendation_query(*, include_archived: bool = False):
     query = select(InventoryRecommendation, RecommendationDecision, Product, ReplenishmentPolicy, Inventory).select_from(
         InventoryRecommendation,
@@ -291,7 +307,8 @@ def recommendation_inbox(db: Session, mode: str | None, status: str | None, sear
                            row.created_at.desc(), row.id.desc()).limit(limit).offset(offset)
     items = []
     for recommendation, decision, product, policy, stock, public_run_id, review_date in db.execute(query):
-        items.append({**serialize_recommendation(recommendation, decision, product, policy, stock, db=db),
+        item = serialize_recommendation(recommendation, decision, product, policy, stock, db=db)
+        items.append({**item, "priority": recommendation_priority(item),
                       "run_id": public_run_id, "review_date": review_date,
                       "product_name": product.name if product else "Unavailable product",
                       "product_sku": product.sku if product else ""})
