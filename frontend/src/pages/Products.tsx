@@ -7,6 +7,7 @@ import {
   Button,
   Chip,
   CircularProgress,
+  FormControlLabel,
   Grid,
   MenuItem,
   Paper,
@@ -73,8 +74,10 @@ const Products = () => {
   const [updateName, setUpdateName] = useState('')
   const [updateCategory, setUpdateCategory] = useState('')
   const [updateUnitPrice, setUpdateUnitPrice] = useState('')
-  const [updateIsActive, setUpdateIsActive] = useState(true)
+  const [updateStatusOverride, setUpdateStatusOverride] = useState<boolean | null>(null)
   const [submittingUpdate, setSubmittingUpdate] = useState(false)
+  const selectedUpdateProduct = products.find(({ id }) => String(id) === updateProductId)
+  const updateIsActive = updateStatusOverride ?? selectedUpdateProduct?.is_active ?? false
 
   const loadProducts = async (): Promise<void> => {
     setLoadingProducts(true)
@@ -168,9 +171,7 @@ const Products = () => {
   const handleUpdateProduct = async (): Promise<void> => {
     resetMessages()
 
-    const productId = Number(updateProductId)
-
-    if (!updateProductId || Number.isNaN(productId)) {
+    if (!selectedUpdateProduct) {
       setErrorMessage('Please select a product to update.')
       return
     }
@@ -201,7 +202,11 @@ const Products = () => {
     setSubmittingUpdate(true)
 
     try {
-      await productsApi.update(productId, payload)
+      const updatedProduct = await productsApi.update(selectedUpdateProduct.id, payload)
+      setProducts((currentProducts) =>
+        currentProducts.map((product) => product.id === updatedProduct.id ? updatedProduct : product),
+      )
+      setUpdateStatusOverride(null)
       setSuccessMessage('Product updated successfully.')
       setUpdateName('')
       setUpdateCategory('')
@@ -378,7 +383,11 @@ const Products = () => {
                   select
                   label='Product'
                   value={updateProductId}
-                  onChange={(event) => setUpdateProductId(event.target.value)}
+                  onChange={(event) => {
+                    setUpdateProductId(event.target.value)
+                    setUpdateStatusOverride(null)
+                  }}
+                  disabled={submittingUpdate}
                   fullWidth
                   size='small'
                 >
@@ -391,7 +400,7 @@ const Products = () => {
                 </TextField>
               </Grid>
 
-              <Grid size={{ xs: 12, md: 3 }}>
+              <Grid size={{ xs: 12, md: 2 }}>
                 <TextField
                   label='New Name'
                   value={updateName}
@@ -422,18 +431,19 @@ const Products = () => {
                 />
               </Grid>
 
-              <Grid size={{ xs: 12, md: 1 }}>
-                <Stack
-                  direction='row'
-                  alignItems='center'
-                  justifyContent='center'
-                  sx={{ height: '100%' }}
-                >
-                  <Switch
-                    checked={updateIsActive}
-                    onChange={(_, checked) => setUpdateIsActive(checked)}
-                  />
-                </Stack>
+              <Grid size={{ xs: 12, md: 2 }}>
+                <FormControlLabel
+                  control={
+                    <Switch
+                      checked={updateIsActive}
+                      onChange={(_, checked) => setUpdateStatusOverride(checked)}
+                      slotProps={{ input: { 'aria-label': 'Product active' } }}
+                    />
+                  }
+                  disabled={!selectedUpdateProduct || submittingUpdate}
+                  label={selectedUpdateProduct ? (updateIsActive ? 'Active' : 'Inactive') : 'Status'}
+                  sx={{ height: '100%', mx: 0 }}
+                />
               </Grid>
 
               <Grid size={{ xs: 12, md: 1 }}>
