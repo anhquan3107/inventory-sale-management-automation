@@ -7,6 +7,8 @@ export interface ImportIssue {
 }
 
 export interface ImportLine {
+  classification?: string
+  wm_yr_wk?: number
   invoice_no: string
   sku: string
   product_id: number
@@ -62,6 +64,7 @@ export interface ImportBatch {
   committed_at: string | null
   committed_by_user_id: number | null
   report: {
+    m5?: { store: string; items: number; first: string; last: string; new_days: number }
     headers: string[]
     row_count: number
     valid_row_count: number

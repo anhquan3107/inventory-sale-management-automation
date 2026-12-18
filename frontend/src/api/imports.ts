@@ -7,7 +7,18 @@ import type { TableSort } from '../utils/table-sort'
 
 const paths = API_PATHS.IMPORTS
 
+export interface M5Store {
+  store: string
+  items: string[]
+  seed_products: number
+  orders: number
+}
+
 export const importsApi = {
+  m5Catalog: async (signal: AbortSignal) =>
+    (await axiosInstance.get<M5Store[]>(paths.LIST + '/m5/catalog', { signal })).data,
+  previewM5: async (selection: Awaited<ReturnType<typeof import('../utils/m5-import').m5Selection>>) =>
+    (await axiosInstance.post<ImportBatch>(paths.LIST + '/m5/preview', selection)).data,
   sources: async (signal: AbortSignal) =>
     (await axiosInstance.get<{ sources: string[] }>(paths.SOURCES, { signal })).data.sources,
   list: async (offset: number, limit: number, signal: AbortSignal, sort?: TableSort<ImportHistorySort>) =>
@@ -30,7 +41,7 @@ export const importsApi = {
     return (await axiosInstance.post<ImportBatch>(paths.PREVIEW, file, { headers })).data
   },
   commit: async (id: string, request: ImportCommitRequest) =>
-    (await axiosInstance.post<ImportBatch>(paths.COMMIT(id), request, { timeout: 15000 })).data,
+    (await axiosInstance.post<ImportBatch>(paths.COMMIT(id), request, { timeout: 120000 })).data,
 }
 
 export function importError(error: unknown) {

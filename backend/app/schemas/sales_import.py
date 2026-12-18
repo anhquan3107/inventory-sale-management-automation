@@ -19,6 +19,7 @@ class InvoiceBreakdown(BaseModel):
 
 
 class PreviewReport(BaseModel):
+    m5: dict | None = None
     headers: list[str]
     row_count: int
     valid_row_count: int
