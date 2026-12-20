@@ -4,6 +4,7 @@ import os
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from statistics import NormalDist
 import sys
 import unittest
 
@@ -168,7 +169,13 @@ class DatabaseTests(DatabaseFixture):
         forecasts = list(self.db.scalars(select(ForecastPrediction).where(ForecastPrediction.run_ref_id == record.id,
                          ForecastPrediction.granularity == "weekly").order_by(ForecastPrediction.horizon_step)))
         self.assertEqual(forecasts[0].period_start, date(2026, 11, 16))
-        self.assertTrue(all(f.confidence_upper is None for f in forecasts))
+        self.assertEqual(record.settings["interval_confidence"], 0.90)
+        validation = first["details"]["comparison"][first["selected_model"]]["validation"]["overall"]
+        self.assertEqual(first["details"]["interval_validation_rmse"], validation["rmse"])
+        margin = Decimal(str(NormalDist().inv_cdf(0.95))) * Decimal(str(validation["rmse"]))
+        for forecast in forecasts:
+            self.assertEqual(forecast.confidence_lower, round(max(Decimal(0), forecast.predicted_quantity - margin), 2))
+            self.assertEqual(forecast.confidence_upper, round(forecast.predicted_quantity + margin, 2))
         points = list(self.db.scalars(select(ForecastBacktestPoint).where(ForecastBacktestPoint.run_ref_id == record.id)))
         self.assertEqual({p.model_name for p in points}, {"naive", "moving_average", "exponential_smoothing"})
         self.assertEqual({p.split for p in points}, {"validation", "test"})

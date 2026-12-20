@@ -12,6 +12,7 @@ from models.forecast_run import ForecastRun
 from models.product import Product
 from services.forecast_data_prep import add_period, get_history, list_active_product_ids, period_start
 from services.forecast_evaluation import MODEL_CONFIG, evaluate, predict
+from services.forecast_intervals import INTERVAL_LEVEL, INTERVAL_METHOD, pooled_validation_rmse, prediction_bounds
 from services.forecast_xgboost import model_metadata
 
 
@@ -38,7 +39,7 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
                                     "xgboost": model_metadata(), "evaluation_version": "weekly-xgboost-v1",
                                     "price_features_enabled": False,
                                     "selection_metric": "validation_mae", "test": "last_full_horizon",
-                                    "interval_method": "not_calibrated_bounds_omitted",
+                                    "interval_method": INTERVAL_METHOD, "interval_confidence": INTERVAL_LEVEL,
                                     "date_basis": "UTC calendar date", "product_ids": ids})
         db.add(run)
         db.flush()
@@ -52,6 +53,7 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
                 if prepared["status"] != "ready":
                     evaluation["status"] = prepared["status"]
                 selected = evaluation["selected_model"]
+                rmse = pooled_validation_rmse(evaluation, selected)
                 details = {**prepared, "status": evaluation["status"],
                            "nonzero_points": sum(r["quantity"] > 0 for r in rows),
                            "history": [{**r, "period_start": r["period_start"].isoformat()}
@@ -59,7 +61,9 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
                            "comparison": evaluation["comparison"],
                            "candidate_status": evaluation["candidate_status"],
                            "selection_metric": "validation_mae", "accuracy_split": "test",
-                           "interval_method": "unavailable_until_calibrated"}
+                           "interval_method": INTERVAL_METHOD if rmse is not None else "unavailable",
+                           "interval_confidence": INTERVAL_LEVEL if rmse is not None else None,
+                           "interval_validation_rmse": rmse}
                 score = evaluation["test_metrics"]
                 db.add(ForecastAccuracy(run_ref_id=run.id, product_id=product_id, granularity=granularity,
                                        selected_model=selected, training_points=len(rows), details=details,
@@ -75,12 +79,14 @@ def generate_forecast_run(db: Session, generated_by_user_id: int, weekly_horizon
                 start = period_start(as_of_date, granularity)
                 for step, quantity in enumerate(forecasts, start=1):
                     target = add_period(start, granularity, step - 1)
+                    point = Decimal(str(round(quantity, 2)))
+                    lower, upper = prediction_bounds(point, rmse)
                     db.add(ForecastPrediction(run_ref_id=run.id, product_id=product_id,
                            granularity=granularity, period_start=target,
                            period_end=add_period(target, granularity) - timedelta(days=1),
                            horizon_step=step, selected_model=selected,
-                           predicted_quantity=Decimal(str(round(quantity, 2))),
-                           confidence_lower=None, confidence_upper=None,
+                           predicted_quantity=point,
+                           confidence_lower=lower, confidence_upper=upper,
                            fallback_reason=None if evaluation["status"] == "evaluated" else evaluation["status"]))
                     count += 1
         db.commit()

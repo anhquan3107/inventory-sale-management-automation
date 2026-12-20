@@ -16,7 +16,8 @@ const chartBottom = 200
 function WeeklyChart({ weeks }: { weeks: WeeklyM5Trend['weeks'] }) {
   const start = dateAtUtc(weeks[0].week).getTime()
   const end = dateAtUtc(weeks[weeks.length - 1].week).getTime()
-  const maxUnits = Math.max(1, ...weeks.flatMap(({ actual, forecast }) => [actual ?? 0, forecast ?? 0]))
+  const maxUnits = Math.max(1, ...weeks.flatMap(({ actual, forecast, forecast_upper }) =>
+    [actual ?? 0, forecast ?? 0, forecast_upper ?? 0]))
   const step = 10 ** Math.floor(Math.log10(maxUnits / 4))
   const interval = Math.ceil(maxUnits / (4 * step)) * step
   const ticks = [0, 1, 2, 3, 4]
@@ -28,6 +29,15 @@ function WeeklyChart({ weeks }: { weeks: WeeklyM5Trend['weeks'] }) {
     { key: 'forecast', label: 'Forecast', color: '#3156a9', dash: '6 5' },
   ] as const
   const visible = series.filter(({ key }) => weeks.some((week) => week[key] !== null))
+  const hasForecast = visible.some(({ key }) => key === 'forecast')
+  const bounds = weeks.flatMap(({ week, forecast_lower, forecast_upper }) =>
+    forecast_lower === null || forecast_upper === null ? []
+      : [{ week, x: x(week), lower: y(forecast_lower), upper: y(forecast_upper) }])
+  const hasBounds = bounds.length > 0
+  const band = [
+    ...bounds.map((point) => `${point.x},${point.upper}`),
+    ...[...bounds].reverse().map((point) => `${point.x},${point.lower}`),
+  ].join(' ')
 
   return (
     <Box sx={{ minWidth: 0 }}>
@@ -35,9 +45,10 @@ function WeeklyChart({ weeks }: { weeks: WeeklyM5Trend['weeks'] }) {
         {visible.map((line) => <Typography key={line.key} variant='caption' sx={{ color: line.color }}>
           {line.dash ? '╌' : '━'} {line.label}
         </Typography>)}
+        {hasBounds && <Typography variant='caption' sx={{ color: '#3156a9' }}>▧ Estimated 90% prediction interval</Typography>}
       </Stack>
       <Box sx={{ overflowX: 'auto' }}>
-        <Box component='svg' role='img' aria-label='Weekly units sold in M5 and selected forecast if available'
+        <Box component='svg' role='img' aria-label='Weekly M5 sales with forecast and prediction interval when available'
           viewBox={`0 0 ${chartWidth} ${chartHeight}`} sx={{ display: 'block', width: '100%', minWidth: 450, fontSize: 12 }}>
           {ticks.map((tick) => (
             <g key={tick}>
@@ -50,6 +61,13 @@ function WeeklyChart({ weeks }: { weeks: WeeklyM5Trend['weeks'] }) {
             <text key={week} x={x(week)} y={chartBottom + 23}
               textAnchor='middle' fill='#4b5563'>{shortDate.format(dateAtUtc(week))}</text>
           ))}
+          {bounds.length > 1 && <polygon points={band} fill='#3156a9' fillOpacity={0.15} stroke='#3156a9' strokeOpacity={0.35} />}
+          {bounds.length === 1 && <g stroke='#3156a9' strokeOpacity={0.55}>
+            <line x1={bounds[0].x} x2={bounds[0].x} y1={bounds[0].upper} y2={bounds[0].lower} />
+            {[bounds[0].upper, bounds[0].lower].map((value, index) => (
+              <line key={index} x1={bounds[0].x - 5} x2={bounds[0].x + 5} y1={value} y2={value} />
+            ))}
+          </g>}
           {visible.map(({ key, color, dash, label }) => {
             const points = weeks.flatMap((row) => row[key] === null ? [] : [{ x: x(row.week), y: y(row[key]), week: row.week, units: row[key] }])
             return <g key={key}>
@@ -65,11 +83,19 @@ function WeeklyChart({ weeks }: { weeks: WeeklyM5Trend['weeks'] }) {
       <Box component='details' sx={{ mt: 1, fontSize: '0.875rem' }}>
         <summary>Weekly values</summary>
         <Box component='table' sx={{ mt: 1, width: '100%', textAlign: 'left' }}>
-          <thead><tr><th scope='col'>Week of</th><th scope='col'>Units sold</th>{visible.length > 1 && <th scope='col'>Forecast units</th>}</tr></thead>
-          <tbody>{weeks.map(({ week, actual, forecast }) => (
+          <thead><tr>
+            <th scope='col'>Week of</th><th scope='col'>Units sold</th>
+            {hasForecast && <th scope='col'>Forecast units</th>}
+            {hasBounds && <><th scope='col'>Lower bound</th><th scope='col'>Upper bound</th></>}
+          </tr></thead>
+          <tbody>{weeks.map(({ week, actual, forecast, forecast_lower, forecast_upper }) => (
             <tr key={week}>
               <th scope='row'>{formatDay(week)}</th><td>{actual === null ? '—' : formatQuantity(actual)}</td>
-              {visible.length > 1 && <td>{forecast === null ? '—' : formatQuantity(forecast)}</td>}
+              {hasForecast && <td>{forecast === null ? '—' : formatQuantity(forecast)}</td>}
+              {hasBounds && <>
+                <td>{forecast_lower === null ? '—' : formatQuantity(forecast_lower)}</td>
+                <td>{forecast_upper === null ? '—' : formatQuantity(forecast_upper)}</td>
+              </>}
             </tr>
           ))}</tbody>
         </Box>

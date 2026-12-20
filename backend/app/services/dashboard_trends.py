@@ -1,8 +1,9 @@
 from datetime import date, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
+from models.forecast_accuracy import ForecastAccuracy
 from models.forecast_evidence import ForecastCoverage
 from models.forecast_prediction import ForecastPrediction
 from models.forecast_run import ForecastRun
@@ -11,6 +12,7 @@ from models.purchasing import PurchaseOrder
 from models.sales_item import SalesItem
 from models.sales_order import M5_ORDER_PREFIX, SalesOrder
 from services.forecast_data_prep import period_start
+from services.forecast_intervals import pooled_validation_rmse, prediction_bounds
 
 
 def weekly_m5_trend(db: Session, product_id: int | None, run_id: str | None) -> dict:
@@ -55,8 +57,27 @@ def weekly_m5_trend(db: Session, product_id: int | None, run_id: str | None) -> 
         ).order_by(ForecastRun.as_of_date.desc(), ForecastRun.id.desc())).all()
         result["runs"] = [{"id": row.run_id, "date": row.as_of_date} for row in runs]
         if run_id:
-            forecast = {row.period_start: float(row.predicted_quantity) for row in db.scalars(
-                weekly.join(ForecastRun).where(ForecastRun.run_id == run_id))}
-    result["weeks"] = [{"week": week, "actual": actual.get(week), "forecast": forecast.get(week)}
+            predictions = db.execute(weekly.add_columns(ForecastAccuracy.details)
+                .join(ForecastRun, ForecastRun.id == ForecastPrediction.run_ref_id)
+                .outerjoin(ForecastAccuracy, and_(
+                    ForecastAccuracy.run_ref_id == ForecastPrediction.run_ref_id,
+                    ForecastAccuracy.product_id == ForecastPrediction.product_id,
+                    ForecastAccuracy.granularity == ForecastPrediction.granularity,
+                    ForecastAccuracy.selected_model == ForecastPrediction.selected_model,
+                ))
+                .where(ForecastRun.run_id == run_id))
+            for row, details in predictions:
+                lower, upper = row.confidence_lower, row.confidence_upper
+                if lower is None or upper is None:
+                    # Saved runs have validation metrics even when bounds were omitted.
+                    rmse = pooled_validation_rmse(details or {}, row.selected_model)
+                    lower, upper = prediction_bounds(row.predicted_quantity, rmse)
+                forecast[row.period_start] = {
+                    "forecast": float(row.predicted_quantity),
+                    "forecast_lower": float(lower) if lower is not None else None,
+                    "forecast_upper": float(upper) if upper is not None else None,
+                }
+    empty_forecast = {"forecast": None, "forecast_lower": None, "forecast_upper": None}
+    result["weeks"] = [{"week": week, "actual": actual.get(week), **forecast.get(week, empty_forecast)}
                        for week in sorted(actual.keys() | forecast.keys())]
     return result
