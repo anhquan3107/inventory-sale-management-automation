@@ -4,10 +4,11 @@ import {
   Alert, Button, Chip, Paper, Stack, Table, TableBody, TableCell, TableContainer,
   TableHead, TableRow, Typography,
 } from '@mui/material'
-import { importError, importsApi } from '../api/imports'
+import { importError, importsApi, type M5Store } from '../api/imports'
 import { ImportUpload } from '../components/imports/ImportUpload'
 import { ImportReview } from '../components/imports/ImportReview'
 import { importPanel } from '../components/imports/importPanel'
+import { importStatus } from '../components/imports/importStatus'
 import { useAuth } from '../hooks/use-auth'
 import type { ImportBatch, ImportCommitRequest, ImportHistorySort, ImportPage } from '../types/imports'
 
@@ -22,6 +23,7 @@ export default function Imports() {
 }
 
 function ImportsWorkspace() {
+  const [stores, setStores] = useState<M5Store[]>([])
   const [batch, setBatch] = useState<ImportBatch | null>(null)
   const [busy, setBusy] = useState(false)
   const [opening, setOpening] = useState(false)
@@ -35,8 +37,9 @@ function ImportsWorkspace() {
 
   useEffect(() => {
     const controller = new AbortController()
-    importsApi.list(offset, historyPageSize, controller.signal, sort).then((page) => {
+    Promise.all([importsApi.m5Catalog(controller.signal), importsApi.list(offset, historyPageSize, controller.signal, sort)]).then(([catalog, page]) => {
       if (controller.signal.aborted) return
+      setStores(catalog)
       setHistory(page)
       setHistoryError('')
     }).catch((err) => {
@@ -87,7 +90,7 @@ function ImportsWorkspace() {
           Upload sales from a known source and review the invoices before committing them.
         </Typography>
       </Paper>
-      <ImportUpload disabled={busy || opening} onBusy={setBusy} onPreview={showResult}
+      <ImportUpload stores={stores} disabled={busy || opening} onBusy={setBusy} onPreview={showResult}
         onDraftChange={() => { setBatch(null); setDetailError('') }} />
       {batch && <ImportReview key={batch.id} batch={batch} disabled={busy || opening}
         retry={retries[batch.id] ?? null}
@@ -96,11 +99,16 @@ function ImportsWorkspace() {
       <Paper elevation={0} sx={importPanel}>
         <Stack spacing={2}>
           <Typography variant='h6' sx={{ fontWeight: 700 }}>Import History</Typography>
+          {stores.filter(store => store.seed_products > 0).map(store => (
+            <Alert severity='info' key={store.store}>
+              System seed · M5 {store.store} · {store.seed_products} products · {store.orders.toLocaleString()} orders
+            </Alert>
+          ))}
           {historyError && <Alert severity='error' action={<Button size='small' color='inherit'
             onClick={() => setRefresh((value) => value + 1)}>Retry</Button>}>{historyError}</Alert>}
           {detailError && <Alert severity='error'>{detailError}</Alert>}
           {!history && !historyError && <Typography variant='body2' role='status'>Loading history…</Typography>}
-          {history?.items.length === 0 && <Typography variant='body2'>No imports on this page.</Typography>}
+          {history?.items.length === 0 && <Typography variant='body2'>No administrator uploads on this page.</Typography>}
           {history && history.items.length > 0 && (
             <TableContainer sx={{ maxWidth: '100%' }} tabIndex={0} aria-label='Scrollable import history'>
               <Table size='small' aria-label='Import history'>
@@ -114,7 +122,7 @@ function ImportsWorkspace() {
                       <TableCell>{new Date(entry.created_at).toLocaleString()}</TableCell>
                       <TableCell sx={{ overflowWrap: 'anywhere' }}>{entry.file_name ?? 'CSV upload'}</TableCell>
                       <TableCell>{entry.source_system}</TableCell>
-                      <TableCell><Chip size='small' label={entry.status} /></TableCell>
+                      <TableCell><Chip size='small' label={importStatus(entry)} /></TableCell>
                       <TableCell>{entry.report.row_count}</TableCell>
                       <TableCell><Button size='small' onClick={() => openBatch(entry.id)}
                         disabled={busy || opening || entry.id === batch?.id}>

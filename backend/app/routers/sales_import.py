@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 from datetime import datetime, timezone
@@ -5,15 +6,18 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from pydantic import ValidationError
 from sqlalchemy import Numeric, and_, cast, func, select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from database.dependencies import get_db
 from models.sales_import import ImportBatch, ImportInvoice, ImportRow
+from models.sales_order import SalesOrder
 from schemas.sales_import import ImportCommitRequest, ImportPreview, ImportPreviewPage, ImportRowPage, ImportSources
 from services.import_validation import FIELDS, MAX_BYTES, MAX_HEADER
-from services.sales_import import ImportCommitError, commit_preview, stage_preview, visible_imports
+from services.sales_import import ImportCommitError, commit_preview, stage_preview, stage_m5, visible_imports
+from services.m5_import import catalog
 from utils.security.bearer import require_admin
 from utils.table_sort import sort_column
 
@@ -21,7 +25,7 @@ from utils.table_sort import sort_column
 router = APIRouter(prefix="/imports", tags=["Historical Sales Imports"])
 SOURCE_SYSTEMS = frozenset(
     source.strip() for source in os.getenv("SALES_IMPORT_SOURCES", "business-sales").split(",")
-    if source.strip()
+    if source.strip() and source.strip() != "m5"
 )
 
 
@@ -72,15 +76,36 @@ async def preview(
     ):
         raise HTTPException(422, "Map canonical fields to nonempty CSV headers within the header limit.")
 
+    data = await read_upload(request)
+    return await run_in_threadpool(
+        stage_preview, db, data, source_system, file_name, mapping, int(current_user["sub"]),
+    )
+
+
+async def read_upload(request):
     data = bytearray()
     async for chunk in request.stream():
         if len(data) + len(chunk) > MAX_BYTES:
             raise HTTPException(413, "Use a CSV file of at most 10 MiB.")
         data.extend(chunk)
 
-    return await run_in_threadpool(
-        stage_preview, db, bytes(data), source_system, file_name, mapping, int(current_user["sub"]),
-    )
+    return bytes(data)
+
+
+@router.get("/m5/catalog")
+def m5_catalog(current_user: dict = Depends(require_admin), db: Session = Depends(get_db)):
+    return catalog(db)
+
+
+@router.post("/m5/preview", response_model=ImportPreview, status_code=201)
+async def m5_preview(request: Request, current_user: dict = Depends(require_admin), db: Session = Depends(get_db)):
+    data = await read_upload(request)
+    try:
+        return await run_in_threadpool(stage_m5, db, data, int(current_user["sub"]))
+    except ValidationError as error:
+        raise HTTPException(422, "Check the M5 store, item selection and three CSV files.") from error
+    except (ValueError, csv.Error, ArithmeticError) as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @router.get("", response_model=ImportPreviewPage)
@@ -147,7 +172,10 @@ def rows(
     batch = _visible_batch(db, batch_id)
     query = select(ImportRow).where(ImportRow.batch_id == str(batch_id))
     line = ImportRow.normalized
-    if sort_by == "order" and batch.status == "committed":
+    if sort_by == "order" and batch.status == "committed" and batch.source_system == "m5":
+        query = query.outerjoin(SalesOrder, SalesOrder.external_reference == line["invoice_no"].as_string()
+                               ).order_by(sort_column(SalesOrder.id, sort_direction))
+    elif sort_by == "order" and batch.status == "committed":
         query = query.outerjoin(ImportInvoice, and_(
             ImportInvoice.source_system == batch.source_system,
             ImportInvoice.invoice_no == line["invoice_no"].as_string(),
@@ -168,7 +196,10 @@ def rows(
     page = items[:limit]
     invoices = {row.normalized["invoice_no"] for row in page if row.normalized}
     order_ids = {}
-    if batch.status == "committed" and invoices:
+    if batch.status == "committed" and invoices and batch.source_system == "m5":
+        order_ids = dict(db.execute(select(SalesOrder.external_reference, SalesOrder.id).where(
+            SalesOrder.external_reference.in_(invoices))).tuples().all())
+    elif batch.status == "committed" and invoices:
         order_ids = dict(db.execute(select(ImportInvoice.invoice_no, ImportInvoice.sales_order_id).where(
             ImportInvoice.source_system == batch.source_system,
             ImportInvoice.invoice_no.in_(invoices),
