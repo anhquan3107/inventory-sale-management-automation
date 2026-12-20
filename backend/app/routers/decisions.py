@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -7,8 +8,10 @@ from sqlalchemy.orm import Session
 
 from database.dependencies import get_db
 from models.replenishment import ReplenishmentPolicy
+from schemas.batch_report import BatchReportBatch, BatchReportOption
 from schemas.inventory_exceptions import ExceptionClassification, ExceptionMode, InventoryExceptionPage, ReviewStatus
 from schemas.replenishment import DecisionRequest, PolicyRequest, RecommendationRequest, ReplenishmentForecastResponse
+from services.batch_report import list_report_batches, load_batch_report
 from services.forecast_engine import resolve_run
 from services.inventory_exceptions import list_exceptions
 from services.m5_stock import saved_m5_stock
@@ -142,6 +145,35 @@ def inbox(
     db: Session = Depends(get_db),
 ):
     return recommendation_inbox(db, mode, status, search, limit, offset, run_id, sort_product, sort_by, sort_direction)
+
+
+def report_dates(from_date: date | None = None, to_date: date | None = None):
+    if (from_date is None) != (to_date is None):
+        raise HTTPException(status_code=422, detail="Enter both review dates")
+    if from_date is not None and to_date is not None and from_date > to_date:
+        raise HTTPException(status_code=422, detail="Choose an end date on or after the start date")
+    return from_date, to_date
+
+
+@router.get("/batch-report/batches", response_model=list[BatchReportOption])
+def report_batches(
+    dates: tuple[date | None, date | None] = Depends(report_dates),
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
+    return list_report_batches(db, *dates)
+
+
+@router.get("/batch-report", response_model=list[BatchReportBatch])
+def batch_report(
+    run_id: str | None = Query(default=None, min_length=1, max_length=36),
+    dates: tuple[date | None, date | None] = Depends(report_dates),
+    user_id: int = Depends(require_manager),
+    db: Session = Depends(get_db),
+):
+    if (run_id is None) == (dates[0] is None) or (run_id is not None and not run_id.strip()):
+        raise HTTPException(status_code=422, detail="Choose one forecast batch or a review date range")
+    return load_batch_report(db, run_id.strip() if run_id is not None else None, *dates)
 
 
 @router.patch("/recommendations/{recommendation_id}")

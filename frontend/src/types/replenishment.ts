@@ -79,6 +79,8 @@ export interface RecommendationRequest {
 
 export type DecisionAction = 'approved' | 'modified' | 'rejected'
 export type ReviewStatus = 'pending' | DecisionAction
+export type RecommendationPriority = 'evidence_incomplete' | 'needs_new_assessment' | 'urgent_shortage'
+  | 'shortage_projected' | 'excess_stock' | 'replenishment' | 'no_order_needed'
 
 export interface DecisionRequest {
   action: DecisionAction
@@ -211,4 +213,29 @@ export interface InboxRecommendation extends Recommendation {
   run_ref_id: number
   run_id: string | null
   review_date: string | null
+  priority: RecommendationPriority
+}
+
+export interface BatchReportOption {
+  id: number
+  run_id: string
+  review_date: string | null
+}
+
+export interface BatchReportDateRange {
+  from_date: string
+  to_date: string
+}
+
+export interface BatchReportRecommendation extends Pick<Recommendation,
+  'id' | 'suggested_quantity' | 'status' | 'decision' | 'review_block_reason'> {
+  product_name: string
+  product_sku: string
+  priority: RecommendationPriority
+  snapshot: Partial<Pick<Recommendation['snapshot'], 'diagnostics' | 'result' | 'forecast' | 'model'>>
+}
+
+export interface BatchReportBatch extends BatchReportOption {
+  items: BatchReportRecommendation[]
+  counts: Record<ReviewStatus, number>
 }

@@ -7,6 +7,7 @@ import {
   TableRow, TextField, Tooltip, Typography,
 } from '@mui/material'
 import Refresh from '@mui/icons-material/Refresh'
+import PrintOutlined from '@mui/icons-material/PrintOutlined'
 import Search from '@mui/icons-material/Search'
 import Inventory2Outlined from '@mui/icons-material/Inventory2Outlined'
 import { decisionApi } from '../api/decision'
@@ -14,7 +15,9 @@ import { apiErrorMessage } from '../api/errors'
 import { useAuth } from '../hooks/use-auth'
 import type { InboxRecommendation, InboxSort, ReviewStatus } from '../types/replenishment'
 import RecommendationDetail from '../components/replenishment/RecommendationDetail'
+import BatchPrintDialog from '../components/replenishment/BatchPrintDialog'
 import { formatDay, formatQuantity } from '../utils/format'
+import { recommendationPriorityLabels } from '../utils/recommendation-priority'
 
 import { nextSort, type TableSort } from '../utils/table-sort'
 
@@ -23,20 +26,6 @@ const statuses: { value: ReviewStatus | ''; label: string }[] = [
   { value: 'approved', label: 'Approved' }, { value: 'modified', label: 'Modified' },
   { value: 'rejected', label: 'Rejected' },
 ]
-
-function priority(item: InboxRecommendation) {
-  const diagnostic = item.snapshot.diagnostics
-  if (!item.evidence_available) return { label: 'Evidence incomplete', color: 'default' as const }
-  if (item.status === 'pending' && !item.allowed_review_actions.some((action) => action !== 'rejected')) {
-    return { label: 'Needs new assessment', color: 'warning' as const }
-  }
-  if (diagnostic?.status === 'available' && diagnostic.shortage_during_lead_time) return { label: 'Urgent shortage', color: 'error' as const }
-  if (item.snapshot.result?.stockout_risk) return { label: 'Shortage projected', color: 'warning' as const }
-  if (diagnostic?.status === 'available' && (diagnostic.excess_stock_review || diagnostic.zero_demand_stock_review)) {
-    return { label: 'Excess stock', color: 'info' as const }
-  }
-  return { label: item.suggested_quantity ? 'Replenishment' : 'No order needed', color: 'default' as const }
-}
 
 function Inbox() {
   const [params, setParams] = useSearchParams()
@@ -51,6 +40,7 @@ function Inbox() {
   const [detail, setDetail] = useState<InboxRecommendation | null>(null)
   const [opening, setOpening] = useState<number | null>(null)
   const [openError, setOpenError] = useState('')
+  const [printOpen, setPrintOpen] = useState(false)
   const key = JSON.stringify([runId, status, query, page, revision, sort])
   const ready = result?.key === key
   const batches = new Map<number, InboxRecommendation[]>()
@@ -92,11 +82,14 @@ function Inbox() {
 
   return (
     <Box>
-      <Stack direction='row' alignItems='center' justifyContent='space-between' spacing={2} sx={{ mb: 3 }}>
+      <Stack direction={{ xs: 'column', sm: 'row' }} alignItems={{ xs: 'flex-start', sm: 'center' }} justifyContent='space-between' spacing={2} sx={{ mb: 3 }}>
         <Box><Typography variant='h5' component='h1'>Inventory decisions</Typography>
           <Typography variant='body2' color='text.secondary' sx={{ mt: 0.5 }}>Recommendations by forecast run and review date</Typography></Box>
-        <Tooltip title='Refresh recommendations'><IconButton aria-label='Refresh recommendations'
-          onClick={() => setRevision((value) => value + 1)}><Refresh /></IconButton></Tooltip>
+        <Stack direction='row' spacing={1}>
+          <Button variant='outlined' startIcon={<PrintOutlined />} onClick={() => setPrintOpen(true)}>Print report</Button>
+          <Tooltip title='Refresh recommendations'><IconButton aria-label='Refresh recommendations'
+            onClick={() => setRevision((value) => value + 1)}><Refresh /></IconButton></Tooltip>
+        </Stack>
       </Stack>
       <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} sx={{ pb: 2, borderBottom: 1, borderColor: 'divider' }}>
         <TextField select size='small' label='Review status' value={status} sx={{ minWidth: 200 }}
@@ -147,7 +140,7 @@ function Inbox() {
                   </Stack>
                   <Box sx={{ display: { xs: 'block', md: 'none' }, bgcolor: 'background.paper' }}>
                     {items.map((item) => {
-                      const risk = priority(item)
+                      const risk = recommendationPriorityLabels[item.priority]
                       return <Stack key={item.id} spacing={1.5} sx={{ p: 2, borderBottom: 1, borderColor: 'divider' }}>
                         <Box><Typography variant='body2' fontWeight={600}>{item.product_name}</Typography>
                           <Typography variant='caption' color='text.secondary'>{item.product_sku}</Typography></Box>
@@ -176,7 +169,7 @@ function Inbox() {
                         </TableRow>
                       </TableHead>
                       <TableBody>{items.map((item) => {
-                        const risk = priority(item)
+                        const risk = recommendationPriorityLabels[item.priority]
                         return <TableRow key={item.id} hover>
                           <TableCell component='th' scope='row'><Typography variant='body2' fontWeight={600}>{item.product_name}</Typography>
                             <Typography variant='caption' color='text.secondary'>{item.product_sku}</Typography></TableCell>
@@ -198,6 +191,7 @@ function Inbox() {
         rowsPerPage={20} rowsPerPageOptions={[20]} onPageChange={(_, value) => setPage(value)} />}
       {detail && <RecommendationDetail key={detail.id} recommendation={detail} productLabel={detail.product_name}
         onClose={() => setDetail(null)} onUpdate={(updated) => { setDetail({ ...detail, ...updated }); setPage(0); setRevision((value) => value + 1) }} />}
+      {printOpen && <BatchPrintDialog key={runId ?? ''} runId={runId} onClose={() => setPrintOpen(false)} />}
     </Box>
   )
 }

@@ -312,6 +312,77 @@ class ExceptionApiTests(DatabaseFixture):
         self.claims["role"] = "staff"
         self.assertEqual(self.client.get("/decisions/inbox").status_code, 403)
 
+    def test_batch_report_selects_complete_batches_by_review_date_and_includes_saved_reviews(self):
+        product_id = self.product().id
+        older_date = REVIEW_DATE - timedelta(weeks=1)
+        current = add_run(self.db, "report-current")
+        older = add_run(self.db, "report-older", review_date=None)
+        outside = add_run(self.db, "report-outside", review_date=REVIEW_DATE + timedelta(weeks=1))
+        running = add_run(self.db, "report-running", review_date=REVIEW_DATE)
+        running.status = "running"
+        add_forecast(self.db, current, product_id)
+        self.db.commit()
+        put_policy(self.db, product_id, POLICY)
+        approved = self.generate(current.run_id, product_id, "report-approved", 0)
+        response = self.client.patch(f"/decisions/recommendations/{approved['id']}", json={
+            "action": "approved", "reason": "Confirmed with the stock count.",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        snapshot = approved["snapshot"]
+        pending = [(current.id, f"report-pending-{index}", {}) for index in range(100)]
+        pending.extend([
+            (current.id, "report-archived", {"archived": True}),
+            (older.id, "report-legacy", {"decision_date": older_date.isoformat()}),
+            (outside.id, "report-outside", {}),
+            (running.id, "report-running", {}),
+        ])
+        self.db.add_all([
+            InventoryRecommendation(run_ref_id=run_ref_id, product_id=product_id, request_key=key,
+                                    snapshot={**snapshot, **snapshot_changes}, suggested_quantity=12,
+                                    action="reorder", status="pending", created_by_user_id=1)
+            for run_ref_id, key, snapshot_changes in pending
+        ])
+        self.db.commit()
+
+        path = "/decisions/batch-report"
+        date_range = {"from_date": older_date.isoformat(), "to_date": REVIEW_DATE.isoformat()}
+        catalog = self.client.get(f"{path}/batches", params=date_range)
+        self.assertEqual(catalog.status_code, 200, catalog.text)
+        self.assertEqual(catalog.json(), [
+            {"id": current.id, "run_id": current.run_id, "review_date": REVIEW_DATE.isoformat()},
+            {"id": older.id, "run_id": older.run_id, "review_date": older_date.isoformat()},
+        ])
+        response = self.client.get(path, params=date_range)
+        self.assertEqual(response.status_code, 200, response.text)
+        report = response.json()
+        self.assertEqual([batch["run_id"] for batch in report], [current.run_id, older.run_id])
+        first = report[0]
+        self.assertEqual(len(first["items"]), 101)
+        self.assertEqual(first["counts"], {"pending": 100, "approved": 1, "modified": 0, "rejected": 0})
+        item = next(item for item in first["items"] if item["id"] == approved["id"])
+        self.assertEqual(item["decision"]["reason"], "Confirmed with the stock count.")
+        self.assertEqual(item["priority"], "urgent_shortage")
+        self.assertEqual(item["snapshot"]["forecast"], snapshot["forecast"])
+        self.assertEqual(item["snapshot"]["diagnostics"]["status"], "available")
+        self.assertEqual(self.client.get(path, params={"run_id": current.run_id}).json(), [first])
+        self.assertEqual(self.client.get(path, params={"run_id": running.run_id}).json(), [])
+        self.assertEqual(self.db.scalar(select(func.count(RecommendationDecision.id))), 1)
+
+    def test_batch_report_validates_scope_and_requires_manager_access(self):
+        path = "/decisions/batch-report"
+        for params in (
+            {},
+            {"from_date": "2026-11-16"},
+            {"from_date": "2026-11-16", "to_date": "2026-11-09"},
+            {"run_id": "   "},
+            {"run_id": "some-run", "from_date": "2026-11-16", "to_date": "2026-11-16"},
+        ):
+            with self.subTest(params=params):
+                self.assertEqual(self.client.get(path, params=params).status_code, 422)
+        self.claims["role"] = "staff"
+        self.assertEqual(self.client.get(path, params={"run_id": "some-run"}).status_code, 403)
+        self.assertEqual(self.client.get(f"{path}/batches").status_code, 403)
+
     def test_unsupported_versions_and_review_dates_remain_blocked(self):
         product_id = self.product().id
         run = add_run(self.db, "unsupported-run", [product_id])
