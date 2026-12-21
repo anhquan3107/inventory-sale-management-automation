@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Box, CircularProgress, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
+import { Alert, Box, Checkbox, CircularProgress, FormControlLabel, MenuItem, Paper, Stack, TextField, Typography } from '@mui/material'
 import { dashboardApi } from '../../api/dashboard'
 import { apiErrorMessage } from '../../api/errors'
 import type { WeeklyM5Trend } from '../../types/dashboard'
@@ -107,6 +107,7 @@ function WeeklyChart({ weeks }: { weeks: WeeklyM5Trend['weeks'] }) {
 export default function WeeklyM5Chart({ refresh }: { refresh: number }) {
   const [productId, setProductId] = useState<number>()
   const [runId, setRunId] = useState('')
+  const [onlyRecommended, setOnlyRecommended] = useState(false)
   const [data, setData] = useState<WeeklyM5Trend>()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -116,11 +117,20 @@ export default function WeeklyM5Chart({ refresh }: { refresh: number }) {
     setLoading(true)
     setError('')
     dashboardApi.m5WeeklyTrend(productId, runId || undefined, controller.signal)
-      .then((result) => { if (!controller.signal.aborted) setData(result) })
+      .then((result) => {
+        if (controller.signal.aborted) return
+        if (onlyRecommended && runId && !result.runs.some((run) => run.id === runId && run.has_recommendations)) {
+          setRunId('')
+          return
+        }
+        setData(result)
+      })
       .catch((cause) => { if (!controller.signal.aborted) setError(apiErrorMessage(cause, 'Could not load the M5 trend.')) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [productId, runId, refresh])
+  }, [productId, runId, refresh, onlyRecommended])
+
+  const runs = data?.runs.filter((run) => !onlyRecommended || run.has_recommendations) ?? []
 
   return (
     <Paper component='section' elevation={0} sx={{ p: { xs: 2, md: 3 }, borderRadius: 3, mb: 3 }}>
@@ -137,12 +147,22 @@ export default function WeeklyM5Chart({ refresh }: { refresh: number }) {
             {data?.products.map((product) => <MenuItem key={product.id} value={product.id}>{product.name}</MenuItem>)}
           </TextField>
           {productId !== undefined && (
-            <TextField select label='Forecast run' size='small' value={runId} disabled={loading} sx={{ minWidth: 170 }}
-              slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
-              onChange={(event) => setRunId(event.target.value)}>
-              <MenuItem value=''>No forecast overlay</MenuItem>
-              {data?.runs.map((run) => <MenuItem key={run.id} value={run.id}>{formatDay(run.date)} · {run.id.slice(0, 8)}</MenuItem>)}
-            </TextField>
+            <Stack>
+              <TextField select label='Forecast run' size='small' value={runId} disabled={loading} sx={{ minWidth: 170 }}
+                slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}
+                helperText={onlyRecommended && !loading && data && !runs.length ? 'No runs have recommendations for this product.' : undefined}
+                onChange={(event) => setRunId(event.target.value)}>
+                <MenuItem value=''>No forecast overlay</MenuItem>
+                {runs.map((run) => <MenuItem key={run.id} value={run.id}>{formatDay(run.date)} · {run.id.slice(0, 8)}</MenuItem>)}
+              </TextField>
+              <FormControlLabel label='Has recommendations' sx={{ ml: 0 }} control={
+                <Checkbox size='small' checked={onlyRecommended} disabled={loading}
+                  onChange={(_, checked) => {
+                    setOnlyRecommended(checked)
+                    if (checked && runId && !runs.some((run) => run.id === runId && run.has_recommendations)) setRunId('')
+                  }} />
+              } />
+            </Stack>
           )}
         </Stack>
       </Stack>

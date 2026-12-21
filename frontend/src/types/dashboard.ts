@@ -36,7 +36,7 @@ export interface RecentSaleItem {
 
 export interface WeeklyM5Trend {
   products: { id: number; name: string }[]
-  runs: { id: string; date: string }[]
+  runs: { id: string; date: string; has_recommendations: boolean }[]
   weeks: {
     week: string
     actual: number | null

@@ -9,6 +9,7 @@ from models.forecast_prediction import ForecastPrediction
 from models.forecast_run import ForecastRun
 from models.product import Product
 from models.purchasing import PurchaseOrder
+from models.replenishment import InventoryRecommendation
 from models.sales_item import SalesItem
 from models.sales_order import M5_ORDER_PREFIX, SalesOrder
 from services.forecast_data_prep import period_start
@@ -51,11 +52,18 @@ def weekly_m5_trend(db: Session, product_id: int | None, run_id: str | None) -> 
     if product_id is not None:
         weekly = select(ForecastPrediction).where(ForecastPrediction.product_id == product_id,
                                                   ForecastPrediction.granularity == "weekly")
-        runs = db.execute(select(ForecastRun.run_id, ForecastRun.as_of_date).where(
+        recommendation = InventoryRecommendation
+        has_recommendations = select(recommendation.id).where(
+            recommendation.run_ref_id == ForecastRun.id,
+            recommendation.product_id == product_id,
+            recommendation.snapshot["archived"].as_boolean().is_not(True),
+        ).exists().label("has_recommendations")
+        runs = db.execute(select(ForecastRun.run_id, ForecastRun.as_of_date, has_recommendations).where(
             ForecastRun.as_of_date.is_not(None),
             weekly.where(ForecastPrediction.run_ref_id == ForecastRun.id).exists()
         ).order_by(ForecastRun.as_of_date.desc(), ForecastRun.id.desc())).all()
-        result["runs"] = [{"id": row.run_id, "date": row.as_of_date} for row in runs]
+        result["runs"] = [{"id": row.run_id, "date": row.as_of_date, "has_recommendations": row.has_recommendations}
+                          for row in runs]
         if run_id:
             predictions = db.execute(weekly.add_columns(ForecastAccuracy.details)
                 .join(ForecastRun, ForecastRun.id == ForecastPrediction.run_ref_id)
