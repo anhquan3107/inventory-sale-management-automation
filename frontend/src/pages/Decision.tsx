@@ -7,6 +7,8 @@ import {
   TableRow, TextField, Tooltip, Typography,
 } from '@mui/material'
 import Refresh from '@mui/icons-material/Refresh'
+import ExpandLess from '@mui/icons-material/ExpandLess'
+import ExpandMore from '@mui/icons-material/ExpandMore'
 import PrintOutlined from '@mui/icons-material/PrintOutlined'
 import Search from '@mui/icons-material/Search'
 import Inventory2Outlined from '@mui/icons-material/Inventory2Outlined'
@@ -41,6 +43,7 @@ function Inbox() {
   const [opening, setOpening] = useState<number | null>(null)
   const [openError, setOpenError] = useState('')
   const [printOpen, setPrintOpen] = useState(false)
+  const [collapsedBatches, setCollapsedBatches] = useState<Set<number>>(() => new Set())
   const key = JSON.stringify([runId, status, query, page, revision, sort])
   const ready = result?.key === key
   const batches = new Map<number, InboxRecommendation[]>()
@@ -67,6 +70,15 @@ function Inbox() {
       setSort((current) => nextSort(current, column))
       setPage(0)
     },
+  }
+
+  function setBatchCollapsed(batchId: number, collapsed: boolean) {
+    setCollapsedBatches((current) => {
+      const next = new Set(current)
+      if (collapsed) next.add(batchId)
+      else next.delete(batchId)
+      return next
+    })
   }
 
   async function open(item: InboxRecommendation) {
@@ -124,64 +136,78 @@ function Inbox() {
             {[...batches].map(([batchId, items]) => {
               const first = items[0]
               const date = first.review_date ?? first.snapshot.decision_date
+              const batchLabel = first.run_id ? `Forecast run ${first.run_id.slice(0, 8)}` : `Forecast batch #${batchId}`
+              const contentId = `decision-batch-${batchId}`
+              const expanded = !collapsedBatches.has(batchId)
               return (
                 <Box key={batchId} component='section' sx={{ bgcolor: 'background.paper', border: 1, borderColor: 'divider', borderRadius: 2, overflow: 'hidden' }}>
                   <Stack direction='row' alignItems='center' justifyContent='space-between' spacing={1} sx={{ px: 2, py: 1.5, bgcolor: 'action.hover' }}>
                     <Box>
                       <Typography component='h2' variant='subtitle2'>{date ? formatDay(date) : 'Undated review'}</Typography>
                       <Typography variant='caption' color='text.secondary' title={first.run_id ?? undefined}>
-                        {first.run_id ? `Forecast run ${first.run_id.slice(0, 8)}` : `Forecast batch #${batchId}`}
+                        {batchLabel}
                       </Typography>
                     </Box>
-                    {first.run_id && !runId && <Button size='small' onClick={() => {
-                      setParams({ run_id: first.run_id ?? '' })
-                      setPage(0)
-                    }}>View batch</Button>}
+                    <Stack direction='row' gap={0.5} useFlexGap flexWrap='wrap' justifyContent='flex-end'>
+                      <Button size='small' aria-expanded={expanded} aria-controls={contentId}
+                        aria-label={`${expanded ? 'Hide' : 'Show'} recommendations for ${batchLabel}`}
+                        startIcon={expanded ? <ExpandLess /> : <ExpandMore />}
+                        onClick={() => setBatchCollapsed(batchId, expanded)}>
+                        {expanded ? 'Hide' : 'Show'}
+                      </Button>
+                      {first.run_id && !runId && <Button size='small' onClick={() => {
+                        setBatchCollapsed(batchId, false)
+                        setParams({ run_id: first.run_id ?? '' })
+                        setPage(0)
+                      }}>View batch</Button>}
+                    </Stack>
                   </Stack>
-                  <Box sx={{ display: { xs: 'block', md: 'none' }, bgcolor: 'background.paper' }}>
-                    {items.map((item) => {
-                      const risk = recommendationPriorityLabels[item.priority]
-                      return <Stack key={item.id} spacing={1.5} sx={{ p: 2, borderBottom: 1, borderColor: 'divider' }}>
-                        <Box><Typography variant='body2' fontWeight={600}>{item.product_name}</Typography>
-                          <Typography variant='caption' color='text.secondary'>{item.product_sku}</Typography></Box>
-                        <Stack direction='row' spacing={1} useFlexGap flexWrap='wrap' alignItems='center'>
-                          <Chip size='small' variant='outlined' label={risk.label} color={risk.color} />
-                          <Typography variant='caption' sx={{ textTransform: 'capitalize' }}>{item.status === 'pending' ? 'Awaiting decision' : item.status}</Typography>
-                        </Stack>
-                        <Stack direction='row' justifyContent='space-between' alignItems='center' spacing={1}>
-                          <Typography variant='body2'>{formatQuantity(item.suggested_quantity)} units suggested</Typography>
-                          <Button size='small' disabled={opening !== null} onClick={() => void open(item)} aria-label={`Review ${item.product_name}`}>
-                            {opening === item.id ? 'Opening...' : item.status === 'pending' ? 'Review' : 'View'}
-                          </Button>
-                        </Stack>
-                      </Stack>
-                    })}
-                  </Box>
-                  <TableContainer sx={{ bgcolor: 'background.paper', display: { xs: 'none', md: 'block' } }}>
-                    <Table size='small' sx={{ minWidth: 760 }} aria-label='Manager decision inbox'>
-                      <TableHead>
-                        <TableRow>
-                          <SortableHeader {...sortHeaders} column='product'>Product</SortableHeader>
-                          <SortableHeader {...sortHeaders} column='priority'>Priority</SortableHeader>
-                          <SortableHeader {...sortHeaders} column='quantity' align='right'>Suggested order</SortableHeader>
-                          <SortableHeader {...sortHeaders} column='status'>Status</SortableHeader>
-                          <TableCell scope='col' />
-                        </TableRow>
-                      </TableHead>
-                      <TableBody>{items.map((item) => {
+                  <Box id={contentId} hidden={!expanded}>
+                    <Box sx={{ display: { xs: 'block', md: 'none' }, bgcolor: 'background.paper' }}>
+                      {items.map((item) => {
                         const risk = recommendationPriorityLabels[item.priority]
-                        return <TableRow key={item.id} hover>
-                          <TableCell component='th' scope='row'><Typography variant='body2' fontWeight={600}>{item.product_name}</Typography>
-                            <Typography variant='caption' color='text.secondary'>{item.product_sku}</Typography></TableCell>
-                          <TableCell><Chip size='small' variant='outlined' label={risk.label} color={risk.color} /></TableCell>
-                          <TableCell align='right' sx={{ whiteSpace: 'nowrap' }}>{formatQuantity(item.suggested_quantity)} units</TableCell>
-                          <TableCell sx={{ textTransform: 'capitalize' }}>{item.status === 'pending' ? 'Awaiting decision' : item.status}</TableCell>
-                          <TableCell align='right'><Button size='small' disabled={opening !== null} onClick={() => void open(item)}
-                            aria-label={`Review ${item.product_name}`}>{opening === item.id ? 'Opening...' : item.status === 'pending' ? 'Review' : 'View'}</Button></TableCell>
-                        </TableRow>
-                      })}</TableBody>
-                    </Table>
-                  </TableContainer>
+                        return <Stack key={item.id} spacing={1.5} sx={{ p: 2, borderBottom: 1, borderColor: 'divider' }}>
+                          <Box><Typography variant='body2' fontWeight={600}>{item.product_name}</Typography>
+                            <Typography variant='caption' color='text.secondary'>{item.product_sku}</Typography></Box>
+                          <Stack direction='row' spacing={1} useFlexGap flexWrap='wrap' alignItems='center'>
+                            <Chip size='small' variant='outlined' label={risk.label} color={risk.color} />
+                            <Typography variant='caption' sx={{ textTransform: 'capitalize' }}>{item.status === 'pending' ? 'Awaiting decision' : item.status}</Typography>
+                          </Stack>
+                          <Stack direction='row' justifyContent='space-between' alignItems='center' spacing={1}>
+                            <Typography variant='body2'>{formatQuantity(item.suggested_quantity)} units suggested</Typography>
+                            <Button size='small' disabled={opening !== null} onClick={() => void open(item)} aria-label={`Review ${item.product_name}`}>
+                              {opening === item.id ? 'Opening...' : item.status === 'pending' ? 'Review' : 'View'}
+                            </Button>
+                          </Stack>
+                        </Stack>
+                      })}
+                    </Box>
+                    <TableContainer sx={{ bgcolor: 'background.paper', display: { xs: 'none', md: 'block' } }}>
+                      <Table size='small' sx={{ minWidth: 760 }} aria-label='Manager decision inbox'>
+                        <TableHead>
+                          <TableRow>
+                            <SortableHeader {...sortHeaders} column='product'>Product</SortableHeader>
+                            <SortableHeader {...sortHeaders} column='priority'>Priority</SortableHeader>
+                            <SortableHeader {...sortHeaders} column='quantity' align='right'>Suggested order</SortableHeader>
+                            <SortableHeader {...sortHeaders} column='status'>Status</SortableHeader>
+                            <TableCell scope='col' />
+                          </TableRow>
+                        </TableHead>
+                        <TableBody>{items.map((item) => {
+                          const risk = recommendationPriorityLabels[item.priority]
+                          return <TableRow key={item.id} hover>
+                            <TableCell component='th' scope='row'><Typography variant='body2' fontWeight={600}>{item.product_name}</Typography>
+                              <Typography variant='caption' color='text.secondary'>{item.product_sku}</Typography></TableCell>
+                            <TableCell><Chip size='small' variant='outlined' label={risk.label} color={risk.color} /></TableCell>
+                            <TableCell align='right' sx={{ whiteSpace: 'nowrap' }}>{formatQuantity(item.suggested_quantity)} units</TableCell>
+                            <TableCell sx={{ textTransform: 'capitalize' }}>{item.status === 'pending' ? 'Awaiting decision' : item.status}</TableCell>
+                            <TableCell align='right'><Button size='small' disabled={opening !== null} onClick={() => void open(item)}
+                              aria-label={`Review ${item.product_name}`}>{opening === item.id ? 'Opening...' : item.status === 'pending' ? 'Review' : 'View'}</Button></TableCell>
+                          </TableRow>
+                        })}</TableBody>
+                      </Table>
+                    </TableContainer>
+                  </Box>
                 </Box>
               )
             })}
