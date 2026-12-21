@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Depends, Query
+from datetime import date
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from database.dependencies import get_db
@@ -95,11 +98,32 @@ def recent_sales(
 ):
     return get_recent_sales(db, limit=limit)
 
+def weekly_date_range(date_from: date | None = None, date_to: date | None = None) -> tuple[date | None, date | None]:
+    if (date_from is None) != (date_to is None):
+        raise HTTPException(422, "Provide both a start date and an end date.")
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "Start date must be on or before the end date.")
+    return date_from, date_to
+
+
 @router.get("/m5-weekly-trend")
 def m5_weekly_trend(
     product_id: int | None = Query(default=None, gt=0),
     run_id: str | None = Query(default=None, max_length=36),
+    date_range: tuple[date | None, date | None] = Depends(weekly_date_range),
     current_user: dict = Depends(require_auth),
     db: Session = Depends(get_db),
 ):
-    return weekly_m5_trend(db, product_id, run_id)
+    return weekly_m5_trend(db, product_id, run_id, *date_range)
+
+
+@router.get("/weekly-sales")
+def weekly_sales(
+    product_id: int | None = Query(default=None, gt=0),
+    run_id: str | None = Query(default=None, max_length=36),
+    group_by: Literal["daily", "weekly"] = "weekly",
+    date_range: tuple[date | None, date | None] = Depends(weekly_date_range),
+    current_user: dict = Depends(require_auth),
+    db: Session = Depends(get_db),
+):
+    return weekly_m5_trend(db, product_id, run_id, *date_range, include_recorded=True, daily=group_by == "daily")

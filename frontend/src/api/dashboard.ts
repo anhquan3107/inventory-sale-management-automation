@@ -7,12 +7,14 @@ import type {
   RevenueTrendItem,
   TopProductItem,
   WeeklyM5Trend,
+  WeeklySalesRange,
 } from '../types/dashboard'
 
 export const dashboardApi = {
-  async m5WeeklyTrend(productId: number | undefined, runId: string | undefined, signal: AbortSignal) {
-    return (await axiosInstance.get<WeeklyM5Trend>('/dashboard/m5-weekly-trend', {
-      params: { product_id: productId, run_id: runId }, signal,
+  async weeklySales(productId: number | undefined, runId: string | undefined, range: WeeklySalesRange | undefined,
+    groupBy: 'daily' | 'weekly', signal: AbortSignal) {
+    return (await axiosInstance.get<WeeklyM5Trend>('/dashboard/weekly-sales', {
+      params: { product_id: productId, run_id: runId, group_by: groupBy, ...range }, signal,
     })).data
   },
 

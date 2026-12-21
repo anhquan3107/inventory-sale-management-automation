@@ -34,12 +34,19 @@ export interface RecentSaleItem {
   created_at: string
 }
 
+export interface WeeklySalesRange {
+  date_from: string
+  date_to: string
+}
+
 export interface WeeklyM5Trend {
   products: { id: number; name: string }[]
   runs: { id: string; date: string; has_recommendations: boolean }[]
   weeks: {
     week: string
     actual: number | null
+    m5_units: number | null
+    recorded_units: number | null
     forecast: number | null
     forecast_lower: number | null
     forecast_upper: number | null
