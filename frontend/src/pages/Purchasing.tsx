@@ -4,8 +4,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent,
-  DialogTitle, IconButton, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableContainer,
-  TableHead, TablePagination, TableRow, Tabs, TextField, Tooltip, Typography,
+  DialogTitle, MenuItem, Paper, Stack, Tab, Table, TableBody, TableCell, TableContainer,
+  TableHead, TablePagination, TableRow, Tabs, TextField, Typography,
 } from '@mui/material'
 import Refresh from '@mui/icons-material/Refresh'
 import LocalShippingOutlined from '@mui/icons-material/LocalShippingOutlined'
@@ -15,6 +15,18 @@ import { useAuth } from '../hooks/use-auth'
 import { formatDay, formatQuantity, integerInRange, todayUtc } from '../utils/format'
 
 const statusLabels = { draft: 'Draft', ordered: 'Ordered', partially_received: 'Partially received', received: 'Received', cancelled: 'Cancelled' }
+const panelSx = { borderRadius: 3, minWidth: 0 }
+const orderDetailColumnSx = { display: { xs: 'none', lg: 'table-cell' } }
+
+function OrderStatus({ order }: { order: PurchaseOrder }) {
+  return (
+    <Stack direction='row' spacing={0.5} useFlexGap flexWrap='wrap'>
+      <Chip size='small' label={statusLabels[order.status]}
+        color={order.status === 'received' ? 'success' : 'default'} variant='outlined' />
+      {order.overdue && <Chip size='small' color='warning' label='Overdue' />}
+    </Stack>
+  )
+}
 
 function OrderDetail({ order, onClose, onUpdate }: { order: PurchaseOrder; onClose: () => void; onUpdate: (order: PurchaseOrder) => void }) {
   const [action, setAction] = useState<'place' | 'receive' | 'cancel' | null>(null)
@@ -60,14 +72,31 @@ function OrderDetail({ order, onClose, onUpdate }: { order: PurchaseOrder; onClo
   }
 
   return <Dialog open fullWidth maxWidth='md' onClose={busy ? undefined : onClose} aria-labelledby='order-title'>
-    <DialogTitle id='order-title'>{order.order_number} <Chip size='small' label={statusLabels[order.status]} sx={{ ml: 1 }} /></DialogTitle>
+    <DialogTitle id='order-title'>
+      <Stack direction='row' alignItems='center' spacing={1} useFlexGap flexWrap='wrap'>
+        {order.order_number}
+        <OrderStatus order={order} />
+      </Stack>
+    </DialogTitle>
     <DialogContent dividers><Stack spacing={2}>
       <Box><Typography variant='h6' component='h2'>{order.product_name}</Typography><Typography variant='body2' color='text.secondary'>{order.product_sku}</Typography></Box>
-      <Stack direction='row' spacing={3} useFlexGap flexWrap='wrap'>
-        <Typography>Ordered: <strong>{formatQuantity(order.quantity)}</strong></Typography>
-        <Typography>Received: <strong>{formatQuantity(order.received_quantity)}</strong></Typography>
-        <Typography>Outstanding: <strong>{formatQuantity(order.outstanding_quantity)}</strong></Typography>
-      </Stack>
+      <Box component='dl' sx={{
+        m: 0, p: 1.5, bgcolor: 'background.default', borderRadius: 1,
+        display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(80px, 1fr))', gap: 1,
+      }}>
+        {([
+          ['Ordered', order.quantity],
+          ['Received', order.received_quantity],
+          ['Outstanding', order.outstanding_quantity],
+        ] as const).map(([label, units]) => (
+          <Box key={label}>
+            <Typography component='dt' variant='body2' color='text.secondary'>{label}</Typography>
+            <Typography component='dd' variant='h6' sx={{ m: 0, overflowWrap: 'anywhere' }}>
+              {formatQuantity(units)}
+            </Typography>
+          </Box>
+        ))}
+      </Box>
       {order.supplier_name && <Typography variant='body2'>Supplier: {order.supplier_name} · Expected {order.expected_on && formatDay(order.expected_on)}</Typography>}
       {order.overdue && <Alert severity='warning'>Delivery overdue. Confirm the arrival date with the supplier.</Alert>}
       {order.is_m5_demo && <Alert severity='info'>M5 demo order. Recording a delivery adds units to current inventory.</Alert>}
@@ -159,45 +188,181 @@ function Workspace() {
     finally { setBusy(false) }
   }
 
-  return <Box>
-    <Stack direction='row' justifyContent='space-between' alignItems='center' sx={{ mb: 2 }}>
-      <Typography component='h1' variant='h5'>Purchasing</Typography>
-      <Tooltip title='Refresh purchasing'><IconButton aria-label='Refresh purchasing' onClick={() => setRevision((value) => value + 1)}><Refresh /></IconButton></Tooltip>
+  const tab = approved ? 'approved' : 'orders'
+  const refresh = () => setRevision((value) => value + 1)
+
+  return (
+    <Stack spacing={2}>
+      <Paper elevation={0} sx={panelSx}>
+        <Stack direction='row' alignItems='center' justifyContent='space-between' spacing={1}
+          sx={{ px: { xs: 2, sm: 3 }, pt: { xs: 2, sm: 2.5 }, pb: 1 }}>
+          <Typography component='h1' variant='h5'>Purchasing</Typography>
+          <Button variant='outlined' size='small' startIcon={<Refresh />} onClick={refresh}>
+            Refresh
+          </Button>
+        </Stack>
+        <Tabs variant='scrollable' scrollButtons='auto' aria-label='Purchasing views' value={tab}
+          sx={{ px: { xs: 0, sm: 2 }, '& .MuiTab-root': { px: { xs: 1.5, sm: 2 } } }}
+          onChange={(_, value) => {
+            setParams(value === 'approved' ? { tab: 'approved' } : {}, { preventScrollReset: true })
+            setPage(0)
+          }}>
+          <Tab label='Purchase orders' value='orders' id='purchasing-tab-orders' aria-controls='purchasing-panel-orders' />
+          <Tab label='Approved requirements' value='approved' id='purchasing-tab-approved' aria-controls='purchasing-panel-approved' />
+        </Tabs>
+      </Paper>
+
+      {notice && <Alert severity='success' onClose={() => setNotice('')}>{notice}</Alert>}
+      {error && <Alert severity='error'>{error}</Alert>}
+
+      <Paper elevation={0} sx={panelSx} role='tabpanel'
+        id={`purchasing-panel-${tab}`} aria-labelledby={`purchasing-tab-${tab}`}>
+        {!approved && (
+          <Box sx={{ px: { xs: 2, sm: 3 }, py: 2 }}>
+            <TextField select label='Order status' size='small' value={status}
+              sx={{ width: { xs: '100%', sm: 220 } }}
+              onChange={(e) => { setStatus(e.target.value); setPage(0) }}
+              slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}>
+              <MenuItem value=''>All orders</MenuItem>
+              {Object.entries(statusLabels).map(([value, label]) => (
+                <MenuItem key={value} value={value}>{label}</MenuItem>
+              ))}
+            </TextField>
+          </Box>
+        )}
+
+        {!ready ? (
+          <Stack alignItems='center' sx={{ py: 6 }}>
+            <CircularProgress size={28} aria-label='Loading purchasing' />
+          </Stack>
+        ) : data.error ? (
+          <Alert severity='error' sx={{ mx: 2, mb: 2, mt: approved ? 2 : 0 }}
+            action={<Button size='small' color='inherit' onClick={refresh}>Retry</Button>}>
+            {data.error}
+          </Alert>
+        ) : data.total === 0 ? (
+          <Stack alignItems='center' spacing={1} sx={{ py: 6, px: 2, color: 'text.secondary', textAlign: 'center' }}>
+            <LocalShippingOutlined sx={{ fontSize: 32 }} />
+            <Typography>{approved ? 'No approved requirements awaiting purchase' : 'No orders match this view'}</Typography>
+          </Stack>
+        ) : (
+          <TableContainer sx={{ borderTopLeftRadius: approved ? 'inherit' : 0, borderTopRightRadius: approved ? 'inherit' : 0 }}>
+            {approved ? (
+              <Table aria-label='Approved requirements'>
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Product</TableCell>
+                    <TableCell sx={orderDetailColumnSx} align='right'>Approved units</TableCell>
+                    <TableCell sx={orderDetailColumnSx}>Decision date</TableCell>
+                    <TableCell align='right'>Action</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {data.candidates.map((candidate) => (
+                    <TableRow key={candidate.recommendation_id} hover>
+                      <TableCell sx={{ overflowWrap: 'anywhere' }}>
+                        <Typography variant='body2' fontWeight={600}>{candidate.product_name}</Typography>
+                        <Typography variant='body2' color='text.secondary'>{candidate.product_sku}</Typography>
+                        <Typography variant='body2' color='text.secondary' sx={{ display: { lg: 'none' } }}>
+                          {formatQuantity(candidate.quantity)} approved units · {formatDay(candidate.decision_date)}
+                        </Typography>
+                        {candidate.is_m5_demo && <Chip size='small' label='M5 demo' sx={{ mt: 0.5 }} />}
+                        {candidate.block_reason && <Typography variant='body2' color='error' sx={{ mt: 0.5 }}>
+                          {candidate.block_reason}
+                        </Typography>}
+                      </TableCell>
+                      <TableCell sx={orderDetailColumnSx} align='right'>{formatQuantity(candidate.quantity)}</TableCell>
+                      <TableCell sx={orderDetailColumnSx}>{formatDay(candidate.decision_date)}</TableCell>
+                      <TableCell align='right'>
+                        <Button size='small' variant='outlined' disabled={busy || !!candidate.block_reason}
+                          onClick={() => void draft(candidate)}>
+                          {candidate.is_m5_demo ? 'Create demo draft' : 'Create order draft'}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <Table aria-label='Purchase orders'>
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Purchase order</TableCell>
+                    <TableCell sx={orderDetailColumnSx}>Supplier</TableCell>
+                    <TableCell sx={orderDetailColumnSx}>Status</TableCell>
+                    <TableCell sx={orderDetailColumnSx} align='right'>Units</TableCell>
+                    <TableCell align='right'>Action</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {data.orders.map((order) => {
+                    const supplier = (
+                      <>
+                        <Typography variant='body2'>{order.supplier_name ?? 'Supplier not assigned'}</Typography>
+                        {order.expected_on && <Typography variant='body2' color='text.secondary'>
+                          Expected {formatDay(order.expected_on)}
+                        </Typography>}
+                      </>
+                    )
+                    const quantities = (
+                      <>
+                        <Typography variant='body2'>
+                          {formatQuantity(order.received_quantity)} of {formatQuantity(order.quantity)} received
+                        </Typography>
+                        <Typography variant='body2' color='text.secondary'>
+                          {formatQuantity(order.outstanding_quantity)} outstanding
+                        </Typography>
+                      </>
+                    )
+
+                    return (
+                      <TableRow key={order.id} hover>
+                        <TableCell sx={{ overflowWrap: 'anywhere' }}>
+                          <Stack direction='row' alignItems='center' spacing={0.75} useFlexGap flexWrap='wrap'>
+                            <Typography variant='body2' fontWeight={700}>{order.order_number}</Typography>
+                            {order.is_m5_demo && <Chip size='small' label='M5 demo' />}
+                          </Stack>
+                          <Typography variant='body2' color='text.secondary'>{order.product_name}</Typography>
+                          <Stack spacing={0.75} sx={{ mt: 1, display: { lg: 'none' } }}>
+                            <OrderStatus order={order} />
+                            <Box>{supplier}</Box>
+                            <Box>{quantities}</Box>
+                          </Stack>
+                        </TableCell>
+                        <TableCell sx={{ ...orderDetailColumnSx, overflowWrap: 'anywhere', maxWidth: 220 }}>
+                          {supplier}
+                        </TableCell>
+                        <TableCell sx={orderDetailColumnSx}><OrderStatus order={order} /></TableCell>
+                        <TableCell sx={orderDetailColumnSx} align='right'>{quantities}</TableCell>
+                        <TableCell align='right'>
+                          <Button size='small' variant='outlined' disabled={busy} aria-label={`Open ${order.order_number}`}
+                            onClick={() => void open(order)}>
+                            Open order
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </TableContainer>
+        )}
+
+        {ready && !data.error && data.total > 0 && (
+          <TablePagination component='div' count={data.total} page={page} rowsPerPage={20}
+            rowsPerPageOptions={[20]} onPageChange={(_, value) => setPage(value)} />
+        )}
+      </Paper>
+
+      {selected && <OrderDetail key={selected.id} order={selected} onClose={() => setSelected(null)} onUpdate={(updated) => {
+        setSelected(updated)
+        setNotice(`${updated.order_number}: ${statusLabels[updated.status]}. ${updated.received_quantity} units received.`)
+        setPage(0)
+        refresh()
+      }} />}
     </Stack>
-    <Tabs variant='scrollable' scrollButtons='auto' value={approved ? 'approved' : 'orders'} onChange={(_, value) => { setParams(value === 'approved' ? { tab: 'approved' } : {}); setPage(0) }}>
-      <Tab label='Purchase orders' value='orders' /><Tab label='Approved requirements' value='approved' />
-    </Tabs>
-    {!approved && <TextField select label='Order status' size='small' value={status} sx={{ my: 2, minWidth: 220 }} onChange={(e) => { setStatus(e.target.value); setPage(0) }}
-      slotProps={{ inputLabel: { shrink: true }, select: { displayEmpty: true } }}>
-      <MenuItem value=''>All orders</MenuItem>{Object.entries(statusLabels).map(([value, label]) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
-    </TextField>}
-    {notice && <Alert severity='success' sx={{ my: 2 }} onClose={() => setNotice('')}>{notice}</Alert>}
-    {error && <Alert severity='error' sx={{ my: 2 }}>{error}</Alert>}
-    {!ready ? <Stack alignItems='center' sx={{ py: 8 }}><CircularProgress aria-label='Loading purchasing' /></Stack>
-      : data.error ? <Alert severity='error' sx={{ my: 2 }} action={<Button onClick={() => setRevision((value) => value + 1)}>Retry</Button>}>{data.error}</Alert>
-      : data.total === 0 ? <Stack alignItems='center' spacing={2} sx={{ py: 8 }}><LocalShippingOutlined sx={{ fontSize: 36 }} />
-        <Typography>{approved ? 'No approved requirements awaiting purchase' : 'No orders match this view'}</Typography></Stack>
-      : approved ? <Stack divider={<Box sx={{ borderBottom: 1, borderColor: 'divider' }} />}>
-        {data.candidates.map((candidate) => <Stack key={candidate.recommendation_id} direction={{ xs: 'column', sm: 'row' }} justifyContent='space-between' spacing={2} sx={{ py: 2 }}>
-          <Box><Typography fontWeight={600}>{candidate.product_name}</Typography><Typography variant='body2'>{formatQuantity(candidate.quantity)} approved units · {formatDay(candidate.decision_date)}{candidate.is_m5_demo && ' · M5 demo'}</Typography>
-            {candidate.block_reason && <Typography variant='body2' color='error'>{candidate.block_reason}</Typography>}</Box>
-          <Button disabled={busy || !!candidate.block_reason} onClick={() => void draft(candidate)}>{candidate.is_m5_demo ? 'Create demo draft' : 'Create order draft'}</Button>
-        </Stack>)}
-      </Stack> : <Stack divider={<Box sx={{ borderBottom: 1, borderColor: 'divider' }} />}>
-        {data.orders.map((order) => <Stack key={order.id} direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }} justifyContent='space-between' sx={{ py: 2 }}>
-          <Box sx={{ minWidth: 0, flex: 1 }}><Typography fontWeight={600}>{order.order_number} · {order.product_name}{order.is_m5_demo && ' · M5 demo'}</Typography>
-            <Typography variant='body2' color='text.secondary'>{order.supplier_name ?? 'Supplier not assigned'}{order.expected_on && ` · Expected ${formatDay(order.expected_on)}`}</Typography></Box>
-          <Box><Chip size='small' label={statusLabels[order.status]} />{order.overdue && <Chip size='small' color='warning' label='Overdue' sx={{ ml: 1 }} />}</Box>
-          <Typography variant='body2'>{order.received_quantity} received / {order.quantity} ordered<br />{order.outstanding_quantity} outstanding</Typography>
-          <Button disabled={busy} aria-label={`Open ${order.order_number}`} onClick={() => void open(order)}>Open order</Button>
-        </Stack>)}
-      </Stack>}
-    {ready && !data.error && data.total > 0 && <TablePagination component='div' count={data.total} page={page} rowsPerPage={20} rowsPerPageOptions={[20]} onPageChange={(_, value) => setPage(value)} />}
-    {selected && <OrderDetail key={selected.id} order={selected} onClose={() => setSelected(null)} onUpdate={(updated) => {
-      setSelected(updated); setNotice(`${updated.order_number}: ${statusLabels[updated.status]}. ${updated.received_quantity} units received.`)
-      setPage(0); setRevision((value) => value + 1)
-    }} />}
-  </Box>
+  )
 }
 
 export default function Purchasing() {
